@@ -30,8 +30,8 @@ public:
       auto cfg = _panel_instance.config_detail();
       cfg.use_psram = 1;
       _panel_instance.config_detail(cfg);
-    }
-
+    }  
+    {
       auto cfg = _bus_instance.config();
       cfg.panel = &_panel_instance;
       cfg.pin_d0  = GPIO_NUM_8;  // B0
