@@ -1,4 +1,4 @@
-name: Build ESP32 Firmware
+name: Build Storm OS
 on: [push]
 jobs:
   build:
@@ -8,12 +8,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install PlatformIO
-        run: pip install platformio
-      - name: Compile Firmware
+      - name: Install PlatformIO & Esptool
+        run: pip install platformio esptool
+      - name: Compile Storm OS
         run: pio run
-      - name: Upload Firmware Bin
+      - name: Merge Factory Binary (Flash at 0x0)
+        run: |
+          esptool.py --chip esp32s3 merge_bin -o storm_os_merged.bin \
+          --flash_mode qio --flash_freq 80m --flash_size 16MB \
+          0x0 .pio/build/hosyond_5inch/bootloader.bin \
+          0x8000 .pio/build/hosyond_5inch/partitions.bin \
+          0x10000 .pio/build/hosyond_5inch/firmware.bin
+      - name: Upload Storm OS Binary
         uses: actions/upload-artifact@v4
         with:
-          name: esp32-phone-os-bin
-          path: .pio/build/*/firmware.bin
+          name: Storm-OS-v1
+          path: storm_os_merged.bin
