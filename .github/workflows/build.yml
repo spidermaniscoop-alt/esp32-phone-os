@@ -15,7 +15,7 @@ jobs:
       - name: Merge Factory Binary (Flash at 0x0)
         run: |
           esptool.py --chip esp32s3 merge_bin -o storm_os_merged.bin \
-          --flash_mode qio --flash_freq 80m --flash_size 16MB \
+          --flash_mode dio --flash_freq 80m --flash_size 16MB \
           0x0 .pio/build/hosyond_5inch/bootloader.bin \
           0x8000 .pio/build/hosyond_5inch/partitions.bin \
           0x10000 .pio/build/hosyond_5inch/firmware.bin
