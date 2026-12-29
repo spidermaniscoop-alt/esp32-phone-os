@@ -16,9 +16,9 @@ jobs:
         run: |
           esptool.py --chip esp32s3 merge_bin -o storm_os_merged.bin \
           --flash_mode dio --flash_freq 80m --flash_size 16MB \
-          0x0 .pio/build/hosyond_5inch/bootloader.bin \
-          0x8000 .pio/build/hosyond_5inch/partitions.bin \
-          0x10000 .pio/build/hosyond_5inch/firmware.bin
+          0x0 .pio/build/esp32-8048S050C/bootloader.bin \
+          0x8000 .pio/build/esp32-8048S050C/partitions.bin \
+          0x10000 .pio/build/esp32-8048S050C/firmware.bin
       - name: Upload Storm OS Binary
         uses: actions/upload-artifact@v4
         with:
