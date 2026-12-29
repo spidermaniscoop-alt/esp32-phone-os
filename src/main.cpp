@@ -1,106 +1,28 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <Wire.h>
 #include <Preferences.h>
-#include <LovyanGFX.hpp>
-#include <lgfx/v1/platforms/esp32s3/Panel_RGB.hpp>
-#include <lgfx/v1/platforms/esp32s3/Bus_RGB.hpp>
+#include <Arduino_GFX_Library.h>
+#include <TAMC_GT911.h>
 
 // ==========================================
-// HOSYOND 5" (ESP32-8048S050C) HARDWARE CONFIG
+// OFFICIAL HOSYOND 5" (8048S050C) DISPLAY & TOUCH
 // ==========================================
-class LGFX : public lgfx::LGFX_Device {
-  lgfx::Bus_RGB _bus_instance;
-  lgfx::Panel_RGB _panel_instance;
-  lgfx::Light_PWM _light_instance;
-  lgfx::Touch_GT911 _touch_instance;
+#define TFT_BL 2
 
-public:
-  LGFX(void) {
-    {
-      auto cfg = _panel_instance.config();
-      cfg.memory_width = 800;
-      cfg.memory_height = 480;
-      cfg.panel_width = 800;
-      cfg.panel_height = 480;
-      cfg.offset_x = 0;
-      cfg.offset_y = 0;
-      _panel_instance.config(cfg);
-    }
-    {
-      auto cfg = _panel_instance.config_detail();
-      cfg.use_psram = 1;
-      _panel_instance.config_detail(cfg);
-    }
-    {
-      auto cfg = _bus_instance.config();
-      cfg.panel = &_panel_instance;
-      cfg.pin_d0  = GPIO_NUM_8;  // B0
-      cfg.pin_d1  = GPIO_NUM_3;  // B1
-      cfg.pin_d2  = GPIO_NUM_46; // B2
-      cfg.pin_d3  = GPIO_NUM_9;  // B3
-      cfg.pin_d4  = GPIO_NUM_1;  // B4
-      cfg.pin_d5  = GPIO_NUM_5;  // G0
-      cfg.pin_d6  = GPIO_NUM_6;  // G1
-      cfg.pin_d7  = GPIO_NUM_7;  // G2
-      cfg.pin_d8  = GPIO_NUM_15; // G3
-      cfg.pin_d9  = GPIO_NUM_16; // G4
-      cfg.pin_d10 = GPIO_NUM_4;  // G5
-      cfg.pin_d11 = GPIO_NUM_45; // R0
-      cfg.pin_d12 = GPIO_NUM_48; // R1
-      cfg.pin_d13 = GPIO_NUM_47; // R2
-      cfg.pin_d14 = GPIO_NUM_21; // R3
-      cfg.pin_d15 = GPIO_NUM_14; // R4
+Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(
+    40 /* DE */, 41 /* VSYNC */, 39 /* HSYNC */, 42 /* PCLK */,
+    45 /* R0 */, 48 /* R1 */, 47 /* R2 */, 21 /* R3 */, 14 /* R4 */,
+    5 /* G0 */, 6 /* G1 */, 7 /* G2 */, 15 /* G3 */, 16 /* G4 */, 4 /* G5 */,
+    8 /* B0 */, 3 /* B1 */, 46 /* B2 */, 9 /* B3 */, 1 /* B4 */,
+    0 /* hsync_polarity */, 8 /* hsync_front_porch */, 4 /* hsync_pulse_width */, 43 /* hsync_back_porch */,
+    0 /* vsync_polarity */, 8 /* vsync_front_porch */, 4 /* vsync_pulse_width */, 12 /* vsync_back_porch */,
+    1 /* pclk_active_neg */, 16000000 /* prefer_speed */
+);
 
-      cfg.pin_henable = GPIO_NUM_40;
-      cfg.pin_vsync   = GPIO_NUM_41;
-      cfg.pin_hsync   = GPIO_NUM_39;
-      cfg.pin_pclk    = GPIO_NUM_42;
-            cfg.freq_write  = 12000000;
+Arduino_RGB_Display *gfx = new Arduino_RGB_Display(800, 480, rgbpanel, 0, true);
+TAMC_GT911 ts = TAMC_GT911(19 /* SDA */, 20 /* SCL */, 18 /* INT */, 38 /* RST */, 800, 480);
 
-      cfg.hsync_polarity    = 0;
-      cfg.hsync_front_porch = 8;
-      cfg.hsync_pulse_width = 4;
-      cfg.hsync_back_porch  = 43;
-      cfg.vsync_polarity    = 0;
-      cfg.vsync_front_porch = 8;
-      cfg.vsync_pulse_width = 4;
-      cfg.vsync_back_porch  = 12;
-      cfg.pclk_active_neg   = 1;
-      cfg.de_idle_high      = 0;
-      cfg.pclk_idle_high    = 0;
-
-    }
-    _panel_instance.setBus(&_bus_instance);
-
-    {
-      auto cfg = _light_instance.config();
-      cfg.pin_bl = GPIO_NUM_2;
-      _light_instance.config(cfg);
-    }
-    _panel_instance.light(&_light_instance);
-
-    {
-      auto cfg = _touch_instance.config();
-      cfg.x_min = 0;
-      cfg.x_max = 799;
-      cfg.y_min = 0;
-      cfg.y_max = 479;
-      cfg.pin_int = GPIO_NUM_18;
-      cfg.bus_shared = false;
-      cfg.offset_rotation = 0;
-      cfg.i2c_port = 0;
-      cfg.pin_sda = GPIO_NUM_19;
-      cfg.pin_scl = GPIO_NUM_20;
-      cfg.pin_rst = -1;
-      cfg.freq = 400000;
-      _touch_instance.config(cfg);
-    }
-    _panel_instance.setTouch(&_touch_instance);
-    setPanel(&_panel_instance);
-  }
-};
-
-LGFX tft;
 Preferences prefs;
 
 // ==========================================
@@ -121,37 +43,29 @@ enum ScreenState {
 
 ScreenState currentScreen = SCREEN_BOOT;
 uint16_t accentColor = 0x05FF; // Electric Cyan
-int brightness = 120;
+int brightness = 180;
 String pinInput = "";
 const String CORRECT_PIN = "4095";
 bool pinError = false;
 
-// Touch debounce
 unsigned long lastTouchTime = 0;
-
-// Simulated Clock
 unsigned long bootMillis = 0;
 int startHour = 12, startMin = 0;
 
 // App States
-// 1. Flappy Bird
 float birdY = 240, birdVel = 0;
 int pipeX = 800, pipeGapY = 200;
 int flappyScore = 0, flappyBest = 0;
 bool flappyGameOver = false;
 unsigned long lastFlappyFrame = 0;
 
-// 2. Calculator
 String calcDisplay = "0";
 double calcFirstNum = 0;
 char calcOp = 0;
 bool calcNewInput = true;
 
-// 3. Notes
 String noteText = "";
-
-// 4. Paint
-uint16_t brushColor = TFT_CYAN;
+uint16_t brushColor = CYAN;
 
 // ==========================================
 // HELPER FUNCTIONS
@@ -173,33 +87,33 @@ bool inRect(int x, int y, int rx, int ry, int rw, int rh) {
 }
 
 void drawStatusBar() {
-  tft.fillRect(0, 0, 800, 32, 0x10A2);
-  tft.setTextColor(TFT_WHITE, 0x10A2);
-  tft.setTextSize(2);
-  tft.setCursor(16, 8);
-  tft.print("STORM OS");
+  gfx->fillRect(0, 0, 800, 32, 0x10A2);
+  gfx->setTextColor(WHITE, 0x10A2);
+  gfx->setTextSize(2);
+  gfx->setCursor(16, 8);
+  gfx->print("STORM OS");
 
   String t = getTimeString();
-  tft.setCursor(350, 8);
-  tft.print(t);
+  gfx->setCursor(350, 8);
+  gfx->print(t);
 
-  tft.setCursor(640, 8);
-  tft.setTextColor(WiFi.status() == WL_CONNECTED ? TFT_GREEN : TFT_LIGHTGREY, 0x10A2);
-  tft.print(WiFi.status() == WL_CONNECTED ? "WiFi" : "NoWiFi");
+  gfx->setCursor(640, 8);
+  gfx->setTextColor(WiFi.status() == WL_CONNECTED ? GREEN : LIGHTGREY, 0x10A2);
+  gfx->print(WiFi.status() == WL_CONNECTED ? "WiFi" : "NoWiFi");
 
-  tft.drawRect(735, 8, 42, 16, TFT_WHITE);
-  tft.fillRect(777, 12, 4, 8, TFT_WHITE);
-  tft.fillRect(738, 11, 36, 10, TFT_GREEN);
+  gfx->drawRect(735, 8, 42, 16, WHITE);
+  gfx->fillRect(777, 12, 4, 8, WHITE);
+  gfx->fillRect(738, 11, 36, 10, GREEN);
 }
 
 void drawNavBar(bool showBack = true) {
-  tft.fillRect(0, 436, 800, 44, 0x10A2);
+  gfx->fillRect(0, 436, 800, 44, 0x10A2);
   if (showBack) {
-    tft.fillRoundRect(330, 442, 140, 32, 12, 0x2965);
-    tft.setTextColor(TFT_WHITE, 0x2965);
-    tft.setTextSize(2);
-    tft.setCursor(368, 450);
-    tft.print("HOME");
+    gfx->fillRoundRect(330, 442, 140, 32, 12, 0x2965);
+    gfx->setTextColor(WHITE, 0x2965);
+    gfx->setTextSize(2);
+    gfx->setCursor(368, 450);
+    gfx->print("HOME");
   }
 }
 
@@ -207,33 +121,33 @@ void drawNavBar(bool showBack = true) {
 // BOOT SCREEN (CLOUD + LIGHTNING + STORM OS)
 // ==========================================
 void runBootAnimation() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
 
   int cx = 400, cy = 155;
   uint16_t cloudDark = 0x4A69;
   uint16_t cloudLight = 0x7BEF;
-  tft.fillCircle(cx - 65, cy + 10, 42, cloudDark);
-  tft.fillCircle(cx + 65, cy + 10, 42, cloudDark);
-  tft.fillCircle(cx - 25, cy - 15, 52, cloudLight);
-  tft.fillCircle(cx + 30, cy - 10, 48, cloudLight);
-  tft.fillRoundRect(cx - 95, cy + 5, 190, 50, 20, cloudLight);
+  gfx->fillCircle(cx - 65, cy + 10, 42, cloudDark);
+  gfx->fillCircle(cx + 65, cy + 10, 42, cloudDark);
+  gfx->fillCircle(cx - 25, cy - 15, 52, cloudLight);
+  gfx->fillCircle(cx + 30, cy - 10, 48, cloudLight);
+  gfx->fillRoundRect(cx - 95, cy + 5, 190, 50, 20, cloudLight);
 
   uint16_t boltGlow = 0xFD20;
   uint16_t boltCore = 0xFFE0;
-  tft.fillTriangle(cx + 5, cy + 45, cx - 28, cy + 115, cx + 10, cy + 115, boltGlow);
-  tft.fillTriangle(cx - 5, cy + 105, cx + 28, cy + 105, cx - 18, cy + 185, boltGlow);
+  gfx->fillTriangle(cx + 5, cy + 45, cx - 28, cy + 115, cx + 10, cy + 115, boltGlow);
+  gfx->fillTriangle(cx - 5, cy + 105, cx + 28, cy + 105, cx - 18, cy + 185, boltGlow);
 
-  tft.fillTriangle(cx + 3, cy + 50, cx - 22, cy + 112, cx + 8, cy + 112, boltCore);
-  tft.fillTriangle(cx - 3, cy + 108, cx + 22, cy + 108, cx - 15, cy + 178, boltCore);
+  gfx->fillTriangle(cx + 3, cy + 50, cx - 22, cy + 112, cx + 8, cy + 112, boltCore);
+  gfx->fillTriangle(cx - 3, cy + 108, cx + 22, cy + 108, cx - 15, cy + 178, boltCore);
 
-  tft.setTextColor(TFT_WHITE, 0x0841);
-  tft.setTextSize(4);
-  tft.setCursor(305, 355);
-  tft.print("STORM OS");
+  gfx->setTextColor(WHITE, 0x0841);
+  gfx->setTextSize(4);
+  gfx->setCursor(305, 355);
+  gfx->print("STORM OS");
 
-  tft.drawRoundRect(250, 410, 300, 16, 8, 0x4A69);
+  gfx->drawRoundRect(250, 410, 300, 16, 8, 0x4A69);
   for (int i = 0; i <= 292; i += 8) {
-    tft.fillRoundRect(254, 414, i, 8, 4, accentColor);
+    gfx->fillRoundRect(254, 414, i, 8, 4, accentColor);
     delay(25);
   }
   delay(250);
@@ -243,48 +157,48 @@ void runBootAnimation() {
 // LOCK SCREEN & PIN PAD (4095)
 // ==========================================
 void drawLockScreen() {
-  tft.fillScreen(0x0862);
-  tft.drawCircle(400, 190, 130, 0x18E3);
+  gfx->fillScreen(0x0862);
+  gfx->drawCircle(400, 190, 130, 0x18E3);
 
-  tft.setTextColor(TFT_WHITE, 0x0862);
-  tft.setTextSize(6);
+  gfx->setTextColor(WHITE, 0x0862);
+  gfx->setTextSize(6);
   String t = getTimeString();
-  tft.setCursor(255, 145);
-  tft.print(t);
+  gfx->setCursor(255, 145);
+  gfx->print(t);
 
-  tft.setTextSize(2);
-  tft.setTextColor(accentColor, 0x0862);
-  tft.setCursor(315, 225);
-  tft.print("STORM OS LOCKED");
+  gfx->setTextSize(2);
+  gfx->setTextColor(accentColor, 0x0862);
+  gfx->setCursor(315, 225);
+  gfx->print("STORM OS LOCKED");
 
-  tft.fillRoundRect(280, 340, 240, 60, 30, accentColor);
-  tft.setTextColor(TFT_BLACK, accentColor);
-  tft.setTextSize(3);
-  tft.setCursor(322, 358);
-  tft.print("UNLOCK");
+  gfx->fillRoundRect(280, 340, 240, 60, 30, accentColor);
+  gfx->setTextColor(BLACK, accentColor);
+  gfx->setTextSize(3);
+  gfx->setCursor(322, 358);
+  gfx->print("UNLOCK");
 }
 
 void drawPinScreen() {
-  tft.fillScreen(0x0841);
-  tft.setTextColor(TFT_WHITE, 0x0841);
-  tft.setTextSize(3);
-  tft.setCursor(295, 25);
-  tft.print("ENTER PASSCODE");
+  gfx->fillScreen(0x0841);
+  gfx->setTextColor(WHITE, 0x0841);
+  gfx->setTextSize(3);
+  gfx->setCursor(295, 25);
+  gfx->print("ENTER PASSCODE");
 
-  tft.fillRoundRect(275, 70, 250, 48, 12, 0x18E3);
+  gfx->fillRoundRect(275, 70, 250, 48, 12, 0x18E3);
   for (int i = 0; i < 4; i++) {
     int dx = 315 + i * 55;
     if (i < (int)pinInput.length()) {
-      tft.fillCircle(dx, 94, 10, pinError ? TFT_RED : accentColor);
+      gfx->fillCircle(dx, 94, 10, pinError ? RED : accentColor);
     } else {
-      tft.drawCircle(dx, 94, 10, TFT_LIGHTGREY);
+      gfx->drawCircle(dx, 94, 10, LIGHTGREY);
     }
   }
   if (pinError) {
-    tft.setTextColor(TFT_RED, 0x0841);
-    tft.setTextSize(2);
-    tft.setCursor(318, 124);
-    tft.print("WRONG PIN (4095)");
+    gfx->setTextColor(RED, 0x0841);
+    gfx->setTextSize(2);
+    gfx->setCursor(318, 124);
+    gfx->print("WRONG PIN (4095)");
   }
 
   const char* keys[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","OK"};
@@ -297,14 +211,14 @@ void drawPinScreen() {
     int bx = startX + col * (btnW + gap);
     int by = startY + row * (btnH + gap);
     uint16_t bg = (i == 11) ? accentColor : ((i == 9) ? 0x8800 : 0x2124);
-    uint16_t fg = (i == 11) ? TFT_BLACK : TFT_WHITE;
+    uint16_t fg = (i == 11) ? BLACK : WHITE;
 
-    tft.fillRoundRect(bx, by, btnW, btnH, 16, bg);
-    tft.setTextColor(fg, bg);
-    tft.setTextSize(3);
+    gfx->fillRoundRect(bx, by, btnW, btnH, 16, bg);
+    gfx->setTextColor(fg, bg);
+    gfx->setTextSize(3);
     int txOff = (strlen(keys[i]) > 1) ? 22 : 42;
-    tft.setCursor(bx + txOff, by + 22);
-    tft.print(keys[i]);
+    gfx->setCursor(bx + txOff, by + 22);
+    gfx->print(keys[i]);
   }
 }
 
@@ -327,13 +241,13 @@ AppIcon apps[6] = {
 };
 
 void drawHomeScreen() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
   drawStatusBar();
 
-  tft.setTextColor(TFT_WHITE, 0x0841);
-  tft.setTextSize(2);
-  tft.setCursor(40, 50);
-  tft.print("Welcome to Storm OS");
+  gfx->setTextColor(WHITE, 0x0841);
+  gfx->setTextSize(2);
+  gfx->setCursor(40, 50);
+  gfx->print("Welcome to Storm OS");
 
   int startX = 95, startY = 95;
   int iconW = 150, iconH = 135, gapX = 80, gapY = 35;
@@ -344,27 +258,27 @@ void drawHomeScreen() {
     int ix = startX + col * (iconW + gapX);
     int iy = startY + row * (iconH + gapY);
 
-    tft.fillRoundRect(ix, iy, iconW, iconH, 24, 0x18E3);
-    tft.fillRoundRect(ix + 35, iy + 18, 80, 70, 18, apps[i].color);
+    gfx->fillRoundRect(ix, iy, iconW, iconH, 24, 0x18E3);
+    gfx->fillRoundRect(ix + 35, iy + 18, 80, 70, 18, apps[i].color);
 
-    tft.setTextColor(TFT_BLACK, apps[i].color);
-    tft.setTextSize(3);
-    tft.setCursor(ix + 65, iy + 40);
-    tft.print(apps[i].name[0]);
+    gfx->setTextColor(BLACK, apps[i].color);
+    gfx->setTextSize(3);
+    gfx->setCursor(ix + 65, iy + 40);
+    gfx->print(apps[i].name[0]);
 
-    tft.setTextColor(TFT_WHITE, 0x18E3);
-    tft.setTextSize(2);
+    gfx->setTextColor(WHITE, 0x18E3);
+    gfx->setTextSize(2);
     int labelX = ix + (iconW - strlen(apps[i].name) * 12) / 2;
-    tft.setCursor(labelX, iy + 102);
-    tft.print(apps[i].name);
+    gfx->setCursor(labelX, iy + 102);
+    gfx->print(apps[i].name);
   }
 
-  tft.fillRect(0, 436, 800, 44, 0x10A2);
-  tft.fillRoundRect(330, 442, 140, 32, 12, 0x8800);
-  tft.setTextColor(TFT_WHITE, 0x8800);
-  tft.setTextSize(2);
-  tft.setCursor(368, 450);
-  tft.print("LOCK");
+  gfx->fillRect(0, 436, 800, 44, 0x10A2);
+  gfx->fillRoundRect(330, 442, 140, 32, 12, 0x8800);
+  gfx->setTextColor(WHITE, 0x8800);
+  gfx->setTextSize(2);
+  gfx->setCursor(368, 450);
+  gfx->print("LOCK");
 }
 
 // ==========================================
@@ -377,7 +291,7 @@ void initFlappy() {
   pipeGapY = random(110, 310);
   flappyScore = 0;
   flappyGameOver = false;
-  tft.fillScreen(0x3DDF);
+  gfx->fillScreen(0x3DDF);
   drawStatusBar();
   drawNavBar(true);
 }
@@ -388,8 +302,8 @@ void updateFlappy() {
 
   if (flappyGameOver) return;
 
-  tft.fillRect(140, (int)birdY - 16, 36, 32, 0x3DDF);
-  tft.fillRect(pipeX, 32, 65, 404, 0x3DDF);
+  gfx->fillRect(140, (int)birdY - 16, 36, 32, 0x3DDF);
+  gfx->fillRect(pipeX, 32, 65, 404, 0x3DDF);
 
   birdVel += 0.65;
   birdY += birdVel;
@@ -403,31 +317,31 @@ void updateFlappy() {
   }
 
   int gapH = 135;
-  tft.fillRect(pipeX, 32, 60, pipeGapY - 32, 0x05E0);
-  tft.fillRect(pipeX, pipeGapY + gapH, 60, 436 - (pipeGapY + gapH), 0x05E0);
+  gfx->fillRect(pipeX, 32, 60, pipeGapY - 32, 0x05E0);
+  gfx->fillRect(pipeX, pipeGapY + gapH, 60, 436 - (pipeGapY + gapH), 0x05E0);
 
-  tft.fillRoundRect(142, (int)birdY - 14, 30, 26, 8, 0xFFE0);
-  tft.fillCircle(164, (int)birdY - 6, 4, TFT_BLACK);
-  tft.fillTriangle(172, (int)birdY - 2, 172, (int)birdY + 6, 180, (int)birdY + 2, 0xFD20);
+  gfx->fillRoundRect(142, (int)birdY - 14, 30, 26, 8, 0xFFE0);
+  gfx->fillCircle(164, (int)birdY - 6, 4, BLACK);
+  gfx->fillTriangle(172, (int)birdY - 2, 172, (int)birdY + 6, 180, (int)birdY + 2, 0xFD20);
 
-  tft.fillRect(15, 40, 220, 28, 0x3DDF);
-  tft.setTextColor(TFT_BLACK, 0x3DDF);
-  tft.setTextSize(2);
-  tft.setCursor(20, 45);
-  tft.printf("Score: %d  Best: %d", flappyScore, flappyBest);
+  gfx->fillRect(15, 40, 220, 28, 0x3DDF);
+  gfx->setTextColor(BLACK, 0x3DDF);
+  gfx->setTextSize(2);
+  gfx->setCursor(20, 45);
+  gfx->printf("Score: %d  Best: %d", flappyScore, flappyBest);
 
   bool hitPipe = (172 > pipeX && 142 < pipeX + 60) &&
                  (birdY - 14 < pipeGapY || birdY + 12 > pipeGapY + gapH);
   if (birdY < 45 || birdY > 422 || hitPipe) {
     flappyGameOver = true;
-    tft.fillRoundRect(240, 170, 320, 130, 20, 0x18E3);
-    tft.setTextColor(TFT_WHITE, 0x18E3);
-    tft.setTextSize(3);
-    tft.setCursor(305, 195);
-    tft.print("GAME OVER");
-    tft.setTextSize(2);
-    tft.setCursor(285, 245);
-    tft.print("Tap screen to retry");
+    gfx->fillRoundRect(240, 170, 320, 130, 20, 0x18E3);
+    gfx->setTextColor(WHITE, 0x18E3);
+    gfx->setTextSize(3);
+    gfx->setCursor(305, 195);
+    gfx->print("GAME OVER");
+    gfx->setTextSize(2);
+    gfx->setCursor(285, 245);
+    gfx->print("Tap screen to retry");
   }
 }
 
@@ -435,15 +349,15 @@ void updateFlappy() {
 // APP 2: CALCULATOR
 // ==========================================
 void drawCalc() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
   drawStatusBar();
   drawNavBar(true);
 
-  tft.fillRoundRect(180, 48, 440, 68, 12, 0x18E3);
-  tft.setTextColor(TFT_WHITE, 0x18E3);
-  tft.setTextSize(4);
-  tft.setCursor(200, 68);
-  tft.print(calcDisplay);
+  gfx->fillRoundRect(180, 48, 440, 68, 12, 0x18E3);
+  gfx->setTextColor(WHITE, 0x18E3);
+  gfx->setTextSize(4);
+  gfx->setCursor(200, 68);
+  gfx->print(calcDisplay);
 
   const char* btns[16] = {
     "7","8","9","/",
@@ -457,12 +371,12 @@ void drawCalc() {
     int bx = sx + c * (bw + gap);
     int by = sy + r * (bh + gap);
     uint16_t bg = (c == 3 || i == 14) ? accentColor : (i == 12 ? 0x8800 : 0x2124);
-    uint16_t fg = (c == 3 || i == 14) ? TFT_BLACK : TFT_WHITE;
-    tft.fillRoundRect(bx, by, bw, bh, 12, bg);
-    tft.setTextColor(fg, bg);
-    tft.setTextSize(3);
-    tft.setCursor(bx + 40, by + 20);
-    tft.print(btns[i]);
+    uint16_t fg = (c == 3 || i == 14) ? BLACK : WHITE;
+    gfx->fillRoundRect(bx, by, bw, bh, 12, bg);
+    gfx->setTextColor(fg, bg);
+    gfx->setTextSize(3);
+    gfx->setCursor(bx + 40, by + 20);
+    gfx->print(btns[i]);
   }
 }
 
@@ -470,15 +384,15 @@ void drawCalc() {
 // APP 3: NOTES (WITH KEYBOARD)
 // ==========================================
 void drawNotes() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
   drawStatusBar();
   drawNavBar(true);
 
-  tft.fillRoundRect(30, 44, 740, 155, 12, 0x18E3);
-  tft.setTextColor(TFT_WHITE, 0x18E3);
-  tft.setTextSize(2);
-  tft.setCursor(45, 58);
-  tft.print(noteText + "_");
+  gfx->fillRoundRect(30, 44, 740, 155, 12, 0x18E3);
+  gfx->setTextColor(WHITE, 0x18E3);
+  gfx->setTextSize(2);
+  gfx->setCursor(45, 58);
+  gfx->print(noteText + "_");
 
   const char* row1 = "QWERTYUIOP";
   const char* row2 = "ASDFGHJKL";
@@ -486,140 +400,140 @@ void drawNotes() {
 
   for (int i = 0; i < 10; i++) {
     int bx = 35 + i * 74, by = 212;
-    tft.fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    tft.setTextColor(TFT_WHITE, 0x2965);
-    tft.setCursor(bx + 25, by + 16);
-    tft.print(row1[i]);
+    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
+    gfx->setTextColor(WHITE, 0x2965);
+    gfx->setCursor(bx + 25, by + 16);
+    gfx->print(row1[i]);
   }
   for (int i = 0; i < 9; i++) {
     int bx = 70 + i * 74, by = 270;
-    tft.fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    tft.setTextColor(TFT_WHITE, 0x2965);
-    tft.setCursor(bx + 25, by + 16);
-    tft.print(row2[i]);
+    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
+    gfx->setTextColor(WHITE, 0x2965);
+    gfx->setCursor(bx + 25, by + 16);
+    gfx->print(row2[i]);
   }
   for (int i = 0; i < 7; i++) {
     int bx = 144 + i * 74, by = 328;
-    tft.fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    tft.setTextColor(TFT_WHITE, 0x2965);
-    tft.setCursor(bx + 25, by + 16);
-    tft.print(row3[i]);
+    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
+    gfx->setTextColor(WHITE, 0x2965);
+    gfx->setCursor(bx + 25, by + 16);
+    gfx->print(row3[i]);
   }
-  tft.fillRoundRect(220, 384, 260, 44, 8, 0x2965);
-  tft.setCursor(315, 398);
-  tft.print("SPACE");
+  gfx->fillRoundRect(220, 384, 260, 44, 8, 0x2965);
+  gfx->setCursor(315, 398);
+  gfx->print("SPACE");
 
-  tft.fillRoundRect(500, 384, 120, 44, 8, 0x8800);
-  tft.setCursor(530, 398);
-  tft.print("DEL");
+  gfx->fillRoundRect(500, 384, 120, 44, 8, 0x8800);
+  gfx->setCursor(530, 398);
+  gfx->print("DEL");
 
-  tft.fillRoundRect(640, 384, 120, 44, 8, accentColor);
-  tft.setTextColor(TFT_BLACK, accentColor);
-  tft.setCursor(672, 398);
-  tft.print("SAVE");
+  gfx->fillRoundRect(640, 384, 120, 44, 8, accentColor);
+  gfx->setTextColor(BLACK, accentColor);
+  gfx->setCursor(672, 398);
+  gfx->print("SAVE");
 }
 
 // ==========================================
 // APP 4: PAINT
 // ==========================================
 void drawPaint() {
-  tft.fillScreen(TFT_WHITE);
+  gfx->fillScreen(WHITE);
   drawStatusBar();
   drawNavBar(true);
 
-  uint16_t colors[6] = {TFT_BLACK, TFT_RED, TFT_GREEN, TFT_BLUE, TFT_YELLOW, TFT_MAGENTA};
+  uint16_t colors[6] = {BLACK, RED, GREEN, BLUE, YELLOW, MAGENTA};
   for (int i = 0; i < 6; i++) {
-    tft.fillRect(20 + i * 65, 38, 55, 36, colors[i]);
-    tft.drawRect(20 + i * 65, 38, 55, 36, TFT_DARKGREY);
+    gfx->fillRect(20 + i * 65, 38, 55, 36, colors[i]);
+    gfx->drawRect(20 + i * 65, 38, 55, 36, DARKGREY);
   }
-  tft.fillRoundRect(660, 38, 120, 36, 8, 0x8800);
-  tft.setTextColor(TFT_WHITE, 0x8800);
-  tft.setTextSize(2);
-  tft.setCursor(688, 48);
-  tft.print("CLEAR");
+  gfx->fillRoundRect(660, 38, 120, 36, 8, 0x8800);
+  gfx->setTextColor(WHITE, 0x8800);
+  gfx->setTextSize(2);
+  gfx->setCursor(688, 48);
+  gfx->print("CLEAR");
 }
 
 // ==========================================
 // APP 5: SETTINGS
 // ==========================================
 void drawSettings() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
   drawStatusBar();
   drawNavBar(true);
 
-  tft.setTextColor(TFT_WHITE, 0x0841);
-  tft.setTextSize(3);
-  tft.setCursor(40, 50);
-  tft.print("Storm OS Settings");
+  gfx->setTextColor(WHITE, 0x0841);
+  gfx->setTextSize(3);
+  gfx->setCursor(40, 50);
+  gfx->print("Storm OS Settings");
 
-  tft.fillRoundRect(40, 100, 720, 75, 14, 0x18E3);
-  tft.setTextSize(2);
-  tft.setCursor(60, 128);
-  tft.printf("Screen Brightness: %d%%", (brightness * 100) / 255);
+  gfx->fillRoundRect(40, 100, 720, 75, 14, 0x18E3);
+  gfx->setTextSize(2);
+  gfx->setCursor(60, 128);
+  gfx->printf("Screen Brightness: %d%%", (brightness * 100) / 255);
 
-  tft.fillRoundRect(500, 112, 100, 50, 10, 0x2965);
-  tft.setCursor(540, 128);
-  tft.print("-");
-  tft.fillRoundRect(620, 112, 100, 50, 10, accentColor);
-  tft.setTextColor(TFT_BLACK, accentColor);
-  tft.setCursor(662, 128);
-  tft.print("+");
+  gfx->fillRoundRect(500, 112, 100, 50, 10, 0x2965);
+  gfx->setCursor(540, 128);
+  gfx->print("-");
+  gfx->fillRoundRect(620, 112, 100, 50, 10, accentColor);
+  gfx->setTextColor(BLACK, accentColor);
+  gfx->setCursor(662, 128);
+  gfx->print("+");
 
-  tft.fillRoundRect(40, 195, 720, 85, 14, 0x18E3);
-  tft.setTextColor(TFT_WHITE, 0x18E3);
-  tft.setCursor(60, 228);
-  tft.print("Theme Accent:");
+  gfx->fillRoundRect(40, 195, 720, 85, 14, 0x18E3);
+  gfx->setTextColor(WHITE, 0x18E3);
+  gfx->setCursor(60, 228);
+  gfx->print("Theme Accent:");
 
   uint16_t themes[4] = {0x05FF, 0x07E0, 0xFD20, 0xF81F};
   for (int i = 0; i < 4; i++) {
-    tft.fillCircle(340 + i * 95, 237, 26, themes[i]);
+    gfx->fillCircle(340 + i * 95, 237, 26, themes[i]);
     if (accentColor == themes[i]) {
-      tft.drawCircle(340 + i * 95, 237, 30, TFT_WHITE);
+      gfx->drawCircle(340 + i * 95, 237, 30, WHITE);
     }
   }
 
-  tft.fillRoundRect(40, 300, 720, 75, 14, 0x18E3);
-  tft.setTextColor(TFT_WHITE, 0x18E3);
-  tft.setCursor(60, 328);
-  tft.print("Adjust Clock:");
+  gfx->fillRoundRect(40, 300, 720, 75, 14, 0x18E3);
+  gfx->setTextColor(WHITE, 0x18E3);
+  gfx->setCursor(60, 328);
+  gfx->print("Adjust Clock:");
 
-  tft.fillRoundRect(420, 312, 140, 50, 10, 0x2965);
-  tft.setCursor(450, 328);
-  tft.print("+1 Hour");
+  gfx->fillRoundRect(420, 312, 140, 50, 10, 0x2965);
+  gfx->setCursor(450, 328);
+  gfx->print("+1 Hour");
 
-  tft.fillRoundRect(580, 312, 140, 50, 10, 0x2965);
-  tft.setCursor(612, 328);
-  tft.print("+1 Min");
+  gfx->fillRoundRect(580, 312, 140, 50, 10, 0x2965);
+  gfx->setCursor(612, 328);
+  gfx->print("+1 Min");
 }
 
 // ==========================================
 // APP 6: SYSTEM & STORAGE INFO
 // ==========================================
 void drawSysInfo() {
-  tft.fillScreen(0x0841);
+  gfx->fillScreen(0x0841);
   drawStatusBar();
   drawNavBar(true);
 
-  tft.fillRoundRect(40, 55, 720, 355, 16, 0x18E3);
-  tft.setTextColor(accentColor, 0x18E3);
-  tft.setTextSize(3);
-  tft.setCursor(70, 80);
-  tft.print("STORM OS v1.0 - SYSTEM INFO");
+  gfx->fillRoundRect(40, 55, 720, 355, 16, 0x18E3);
+  gfx->setTextColor(accentColor, 0x18E3);
+  gfx->setTextSize(3);
+  gfx->setCursor(70, 80);
+  gfx->print("STORM OS v1.0 - SYSTEM INFO");
 
-  tft.setTextColor(TFT_WHITE, 0x18E3);
-  tft.setTextSize(2);
-  tft.setCursor(70, 140);
-  tft.printf("Chip: ESP32-S3 Dual-Core @ %d MHz", ESP.getCpuFreqMHz());
-  tft.setCursor(70, 180);
-  tft.printf("Total Flash: %d MB (Internal Storage)", ESP.getFlashChipSize() / (1024 * 1024));
-  tft.setCursor(70, 220);
-  tft.printf("Free Heap RAM: %d KB", ESP.getFreeHeap() / 1024);
-  tft.setCursor(70, 260);
-  tft.printf("Free PSRAM: %d KB", ESP.getFreePsram() / 1024);
-  tft.setCursor(70, 300);
-  tft.print("Display: 800x480 IPS RGB (ST7262 + GT911)");
-  tft.setCursor(70, 340);
-  tft.print("SD Card Required: NONE (100% Internal)");
+  gfx->setTextColor(WHITE, 0x18E3);
+  gfx->setTextSize(2);
+  gfx->setCursor(70, 140);
+  gfx->printf("Chip: ESP32-S3 Dual-Core @ %d MHz", ESP.getCpuFreqMHz());
+  gfx->setCursor(70, 180);
+  gfx->printf("Total Flash: %d MB (Internal Storage)", ESP.getFlashChipSize() / (1024 * 1024));
+  gfx->setCursor(70, 220);
+  gfx->printf("Free Heap RAM: %d KB", ESP.getFreeHeap() / 1024);
+  gfx->setCursor(70, 260);
+  gfx->printf("Free PSRAM: %d KB", ESP.getFreePsram() / 1024);
+  gfx->setCursor(70, 300);
+  gfx->print("Display: 800x480 IPS RGB (ST7262 + GT911)");
+  gfx->setCursor(70, 340);
+  gfx->print("SD Card Required: NONE (100% Internal)");
 }
 
 // ==========================================
@@ -642,11 +556,16 @@ void switchScreen(ScreenState next) {
 }
 
 void handleTouch() {
-  uint16_t x, y;
-  if (!tft.getTouch(&x, &y)) return;
+  ts.read();
+  if (!ts.isTouched) return;
+
+  int x = map(ts.points[0].x, 800, 0, 0, 799);
+  int y = map(ts.points[0].y, 480, 0, 0, 479);
+  if (x < 0) x = ts.points[0].x;
+  if (y < 0) y = ts.points[0].y;
 
   if (currentScreen == APP_PAINT && y > 80 && y < 432) {
-    tft.fillCircle(x, y, 6, brushColor);
+    gfx->fillCircle(x, y, 6, brushColor);
     return;
   }
 
@@ -772,16 +691,16 @@ void handleTouch() {
     }
     else if (inRect(x, y, 640, 384, 120, 44)) {
       prefs.putString("note", noteText);
-      tft.fillRoundRect(300, 100, 200, 40, 10, TFT_GREEN);
-      tft.setTextColor(TFT_BLACK, TFT_GREEN);
-      tft.setCursor(355, 112);
-      tft.print("SAVED!");
+      gfx->fillRoundRect(300, 100, 200, 40, 10, GREEN);
+      gfx->setTextColor(BLACK, GREEN);
+      gfx->setCursor(355, 112);
+      gfx->print("SAVED!");
       delay(400);
       drawNotes();
     }
   }
   else if (currentScreen == APP_PAINT) {
-    uint16_t colors[6] = {TFT_BLACK, TFT_RED, TFT_GREEN, TFT_BLUE, TFT_YELLOW, TFT_MAGENTA};
+    uint16_t colors[6] = {BLACK, RED, GREEN, BLUE, YELLOW, MAGENTA};
     for (int i = 0; i < 6; i++) {
       if (inRect(x, y, 20 + i * 65, 38, 55, 36)) { brushColor = colors[i]; return; }
     }
@@ -790,11 +709,11 @@ void handleTouch() {
   else if (currentScreen == APP_SETTINGS) {
     if (inRect(x, y, 500, 112, 100, 50)) {
       brightness = max(40, brightness - 30);
-      tft.setBrightness(brightness);
+      analogWrite(TFT_BL, brightness);
       drawSettings();
     } else if (inRect(x, y, 620, 112, 100, 50)) {
       brightness = min(255, brightness + 30);
-      tft.setBrightness(brightness);
+      analogWrite(TFT_BL, brightness);
       drawSettings();
     }
     uint16_t themes[4] = {0x05FF, 0x07E0, 0xFD20, 0xF81F};
@@ -815,10 +734,12 @@ void setup() {
   prefs.begin("stormos", false);
   noteText = prefs.getString("note", "WELCOME TO STORM OS!");
 
-  tft.init();
-  tft.setRotation(0);
-  brightness = 120;
-  tft.setBrightness(brightness);
+  gfx->begin();
+  pinMode(TFT_BL, OUTPUT);
+  analogWrite(TFT_BL, brightness);
+
+  ts.begin();
+  ts.setRotation(ROTATION_INVERTED);
 
   bootMillis = millis();
   runBootAnimation();
