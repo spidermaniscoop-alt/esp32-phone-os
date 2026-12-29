@@ -19,7 +19,7 @@ int startHour = 12, startMin = 0;
 float backlightLevel = 0.8f;
 
 // Flappy Bird state
-lv_obj_t *flappyBird, *flappyPipeTop, *flappyPipeBot, *flappyHud, *flappyOverBox;
+lv_obj_t *flappyBird, *flappyPipeTop, *flappyPipeBot, *flappyHud;
 lv_timer_t *flappyTimer = nullptr;
 float birdY = 200, birdVel = 0;
 int pipeX = 800, pipeGapY = 180;
@@ -114,7 +114,6 @@ void runBootScreen() {
   lv_obj_set_style_bg_color(scrBoot, lv_color_hex(0x060B19), 0);
   lv_scr_load(scrBoot);
 
-  // Cloud puffs
   int puffs[4][4] = {
     {310, 120, 85, 85},
     {365, 95, 105, 105},
@@ -130,7 +129,6 @@ void runBootScreen() {
     lv_obj_set_style_border_width(c, 0, 0);
   }
 
-  // Lightning Bolt (using angled yellow bars)
   lv_obj_t *bolt1 = lv_obj_create(scrBoot);
   lv_obj_set_pos(bolt1, 385, 195);
   lv_obj_set_size(bolt1, 26, 75);
@@ -145,14 +143,12 @@ void runBootScreen() {
   lv_obj_set_style_border_width(bolt2, 0, 0);
   lv_obj_set_style_transform_angle(bolt2, 220, 0);
 
-  // STORM OS Title
   lv_obj_t *title = lv_label_create(scrBoot);
   lv_label_set_text(title, "STORM OS");
   lv_obj_set_style_text_font(title, &lv_font_montserrat_36, 0);
   lv_obj_set_style_text_color(title, lv_color_white(), 0);
   lv_obj_align(title, LV_ALIGN_CENTER, 0, 115);
 
-  // Loading Bar
   bootBar = lv_bar_create(scrBoot);
   lv_obj_set_size(bootBar, 320, 16);
   lv_obj_align(bootBar, LV_ALIGN_CENTER, 0, 165);
@@ -244,7 +240,7 @@ void showPinScreen() {
     lv_obj_center(lbl);
 
     lv_obj_add_event_cb(btn, [](lv_event_t *e) {
-      lv_obj_t *b = lv_event_get_target(e);
+      lv_obj_t *b = (lv_obj_t *)lv_event_get_target(e);
       const char *txt = lv_label_get_text(lv_obj_get_child(b, 0));
       if (strcmp(txt, "CLR") == 0) {
         pinInput = "";
@@ -298,7 +294,6 @@ void showHomeScreen() {
     lv_obj_center(lbl);
   }
 
-  // Lock button
   lv_obj_t *lockBtn = lv_btn_create(scrHome);
   lv_obj_set_size(lockBtn, 140, 36);
   lv_obj_align(lockBtn, LV_ALIGN_BOTTOM_MID, 0, -6);
@@ -411,7 +406,8 @@ void openCalc() {
     lv_obj_center(l);
 
     lv_obj_add_event_cb(b, [](lv_event_t *e) {
-      const char *k = lv_label_get_text(lv_obj_get_child(lv_event_get_target(e), 0));
+      lv_obj_t *target = (lv_obj_t *)lv_event_get_target(e);
+      const char *k = lv_label_get_text(lv_obj_get_child(target, 0));
       if (strcmp(k, "C") == 0) { calcDisp = "0"; calcFirst = 0; calcOp = 0; calcReset = true; }
       else if (strchr("+-*/", k[0])) { calcFirst = calcDisp.toDouble(); calcOp = k[0]; calcReset = true; }
       else if (strcmp(k, "=") == 0) {
@@ -433,7 +429,7 @@ void openCalc() {
 }
 
 // ==========================================
-// APP 3: NOTES (WITH LVGL KEYBOARD)
+// APP 3: NOTES (WITH TOUCH KEYBOARD)
 // ==========================================
 void openNotes() {
   scrApp = lv_obj_create(NULL);
@@ -504,7 +500,8 @@ void openSettings() {
   lv_slider_set_range(slider, 15, 100);
   lv_slider_set_value(slider, (int)(backlightLevel * 100), LV_ANIM_OFF);
   lv_obj_add_event_cb(slider, [](lv_event_t *e) {
-    int v = lv_slider_get_value(lv_event_get_target(e));
+    lv_obj_t *s = (lv_obj_t *)lv_event_get_target(e);
+    int v = lv_slider_get_value(s);
     backlightLevel = v / 100.0f;
     smartdisplay_lcd_set_backlight(backlightLevel);
   }, LV_EVENT_VALUE_CHANGED, NULL);
