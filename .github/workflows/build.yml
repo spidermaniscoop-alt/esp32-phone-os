@@ -10,10 +10,6 @@ jobs:
           python-version: '3.11'
       - name: Install PlatformIO & Esptool
         run: pip install platformio esptool
-      - name: Fetch 8048S050C Board Profile
-        run: |
-          mkdir -p boards
-          curl -sL https://githubusercontent.com -o boards/esp32-8048S050C.json
       - name: Compile Storm OS
         run: pio run
       - name: Merge Factory Binary (Flash at 0x0)
