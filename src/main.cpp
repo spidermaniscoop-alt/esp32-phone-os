@@ -1,754 +1,577 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include <Wire.h>
 #include <Preferences.h>
-#include <Arduino_GFX_Library.h>
-#include <TAMC_GT911.h>
-
-// ==========================================
-// OFFICIAL HOSYOND 5" (8048S050C) DISPLAY & TOUCH
-// ==========================================
-#define TFT_BL 2
-
-Arduino_ESP32RGBPanel *rgbpanel = new Arduino_ESP32RGBPanel(
-    40 /* DE */, 41 /* VSYNC */, 39 /* HSYNC */, 42 /* PCLK */,
-    45 /* R0 */, 48 /* R1 */, 47 /* R2 */, 21 /* R3 */, 14 /* R4 */,
-    5 /* G0 */, 6 /* G1 */, 7 /* G2 */, 15 /* G3 */, 16 /* G4 */, 4 /* G5 */,
-    8 /* B0 */, 3 /* B1 */, 46 /* B2 */, 9 /* B3 */, 1 /* B4 */,
-    0 /* hsync_polarity */, 8 /* hsync_front_porch */, 4 /* hsync_pulse_width */, 43 /* hsync_back_porch */,
-    0 /* vsync_polarity */, 8 /* vsync_front_porch */, 4 /* vsync_pulse_width */, 12 /* vsync_back_porch */,
-    1 /* pclk_active_neg */, 16000000 /* prefer_speed */
-);
-
-Arduino_RGB_Display *gfx = new Arduino_RGB_Display(800, 480, rgbpanel, 0, true);
-TAMC_GT911 ts = TAMC_GT911(19 /* SDA */, 20 /* SCL */, 18 /* INT */, 38 /* RST */, 800, 480);
+#include <esp32_smartdisplay.h>
 
 Preferences prefs;
 
 // ==========================================
-// OS STATE & COLORS
+// OS STATE & GLOBALS
 // ==========================================
-enum ScreenState {
-  SCREEN_BOOT,
-  SCREEN_LOCK,
-  SCREEN_PIN,
-  SCREEN_HOME,
-  APP_FLAPPY,
-  APP_CALC,
-  APP_NOTES,
-  APP_PAINT,
-  APP_SETTINGS,
-  APP_SYSINFO
-};
+lv_obj_t *scrBoot, *scrLock, *scrPin, *scrHome, *scrApp;
+lv_obj_t *lblClockLock, *lblClockTop, *pinDots[4], *lblPinStatus;
+lv_obj_t *bootBar;
 
-ScreenState currentScreen = SCREEN_BOOT;
-uint16_t accentColor = 0x05FF; // Electric Cyan
-int brightness = 180;
 String pinInput = "";
 const String CORRECT_PIN = "4095";
-bool pinError = false;
-
-unsigned long lastTouchTime = 0;
 unsigned long bootMillis = 0;
 int startHour = 12, startMin = 0;
+float backlightLevel = 0.8f;
 
-// App States
-float birdY = 240, birdVel = 0;
-int pipeX = 800, pipeGapY = 200;
+// Flappy Bird state
+lv_obj_t *flappyBird, *flappyPipeTop, *flappyPipeBot, *flappyHud, *flappyOverBox;
+lv_timer_t *flappyTimer = nullptr;
+float birdY = 200, birdVel = 0;
+int pipeX = 800, pipeGapY = 180;
 int flappyScore = 0, flappyBest = 0;
-bool flappyGameOver = false;
-unsigned long lastFlappyFrame = 0;
+bool flappyDead = false;
 
-String calcDisplay = "0";
-double calcFirstNum = 0;
+// Calc state
+lv_obj_t *lblCalc;
+String calcDisp = "0";
+double calcFirst = 0;
 char calcOp = 0;
-bool calcNewInput = true;
+bool calcReset = true;
 
-String noteText = "";
-uint16_t brushColor = CYAN;
+// Notes state
+lv_obj_t *taNotes;
 
 // ==========================================
-// HELPER FUNCTIONS
+// TIME HELPER
 // ==========================================
 String getTimeString() {
-  unsigned long elapsedSec = (millis() - bootMillis) / 1000;
-  int totalMin = startHour * 60 + startMin + (elapsedSec / 60);
+  unsigned long sec = (millis() - bootMillis) / 1000;
+  int totalMin = startHour * 60 + startMin + (sec / 60);
   int h = (totalMin / 60) % 24;
   int m = totalMin % 60;
-  int dispH = h % 12;
-  if (dispH == 0) dispH = 12;
+  int dh = h % 12;
+  if (dh == 0) dh = 12;
   char buf[16];
-  sprintf(buf, "%02d:%02d %s", dispH, m, (h >= 12) ? "PM" : "AM");
+  sprintf(buf, "%02d:%02d %s", dh, m, (h >= 12) ? "PM" : "AM");
   return String(buf);
 }
 
-bool inRect(int x, int y, int rx, int ry, int rw, int rh) {
-  return (x >= rx && x <= rx + rw && y >= ry && y <= ry + rh);
+// Forward declarations
+void showLockScreen();
+void showPinScreen();
+void showHomeScreen();
+void openFlappy();
+void openCalc();
+void openNotes();
+void openPaint();
+void openSettings();
+void openSysInfo();
+
+// ==========================================
+// TOP STATUS BAR & BOTTOM NAV BAR
+// ==========================================
+void addStatusBar(lv_obj_t *parent) {
+  lv_obj_t *bar = lv_obj_create(parent);
+  lv_obj_set_size(bar, 800, 34);
+  lv_obj_align(bar, LV_ALIGN_TOP_MID, 0, 0);
+  lv_obj_set_style_bg_color(bar, lv_color_hex(0x0F172A), 0);
+  lv_obj_set_style_border_width(bar, 0, 0);
+  lv_obj_set_style_radius(bar, 0, 0);
+  lv_obj_clear_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
+
+  lv_obj_t *left = lv_label_create(bar);
+  lv_label_set_text(left, "STORM OS");
+  lv_obj_set_style_text_color(left, lv_color_hex(0x38BDF8), 0);
+  lv_obj_align(left, LV_ALIGN_LEFT_MID, 8, 0);
+
+  lblClockTop = lv_label_create(bar);
+  lv_label_set_text(lblClockTop, getTimeString().c_str());
+  lv_obj_set_style_text_color(lblClockTop, lv_color_white(), 0);
+  lv_obj_align(lblClockTop, LV_ALIGN_CENTER, 0, 0);
+
+  lv_obj_t *right = lv_label_create(bar);
+  lv_label_set_text(right, "100% BAT");
+  lv_obj_set_style_text_color(right, lv_color_hex(0x4ADE80), 0);
+  lv_obj_align(right, LV_ALIGN_RIGHT_MID, -8, 0);
 }
 
-void drawStatusBar() {
-  gfx->fillRect(0, 0, 800, 32, 0x10A2);
-  gfx->setTextColor(WHITE, 0x10A2);
-  gfx->setTextSize(2);
-  gfx->setCursor(16, 8);
-  gfx->print("STORM OS");
+void addHomeButton(lv_obj_t *parent) {
+  lv_obj_t *btn = lv_btn_create(parent);
+  lv_obj_set_size(btn, 140, 36);
+  lv_obj_align(btn, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_set_style_bg_color(btn, lv_color_hex(0x1E293B), 0);
+  lv_obj_set_style_radius(btn, 18, 0);
+  lv_obj_add_event_cb(btn, [](lv_event_t *e) {
+    if (flappyTimer) { lv_timer_del(flappyTimer); flappyTimer = nullptr; }
+    showHomeScreen();
+  }, LV_EVENT_CLICKED, NULL);
 
-  String t = getTimeString();
-  gfx->setCursor(350, 8);
-  gfx->print(t);
-
-  gfx->setCursor(640, 8);
-  gfx->setTextColor(WiFi.status() == WL_CONNECTED ? GREEN : LIGHTGREY, 0x10A2);
-  gfx->print(WiFi.status() == WL_CONNECTED ? "WiFi" : "NoWiFi");
-
-  gfx->drawRect(735, 8, 42, 16, WHITE);
-  gfx->fillRect(777, 12, 4, 8, WHITE);
-  gfx->fillRect(738, 11, 36, 10, GREEN);
-}
-
-void drawNavBar(bool showBack = true) {
-  gfx->fillRect(0, 436, 800, 44, 0x10A2);
-  if (showBack) {
-    gfx->fillRoundRect(330, 442, 140, 32, 12, 0x2965);
-    gfx->setTextColor(WHITE, 0x2965);
-    gfx->setTextSize(2);
-    gfx->setCursor(368, 450);
-    gfx->print("HOME");
-  }
+  lv_obj_t *lbl = lv_label_create(btn);
+  lv_label_set_text(lbl, "HOME");
+  lv_obj_center(lbl);
 }
 
 // ==========================================
-// BOOT SCREEN (CLOUD + LIGHTNING + STORM OS)
+// 1. BOOT SCREEN (CLOUD + LIGHTNING + STORM OS)
 // ==========================================
-void runBootAnimation() {
-  gfx->fillScreen(0x0841);
+void runBootScreen() {
+  scrBoot = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrBoot, lv_color_hex(0x060B19), 0);
+  lv_scr_load(scrBoot);
 
-  int cx = 400, cy = 155;
-  uint16_t cloudDark = 0x4A69;
-  uint16_t cloudLight = 0x7BEF;
-  gfx->fillCircle(cx - 65, cy + 10, 42, cloudDark);
-  gfx->fillCircle(cx + 65, cy + 10, 42, cloudDark);
-  gfx->fillCircle(cx - 25, cy - 15, 52, cloudLight);
-  gfx->fillCircle(cx + 30, cy - 10, 48, cloudLight);
-  gfx->fillRoundRect(cx - 95, cy + 5, 190, 50, 20, cloudLight);
-
-  uint16_t boltGlow = 0xFD20;
-  uint16_t boltCore = 0xFFE0;
-  gfx->fillTriangle(cx + 5, cy + 45, cx - 28, cy + 115, cx + 10, cy + 115, boltGlow);
-  gfx->fillTriangle(cx - 5, cy + 105, cx + 28, cy + 105, cx - 18, cy + 185, boltGlow);
-
-  gfx->fillTriangle(cx + 3, cy + 50, cx - 22, cy + 112, cx + 8, cy + 112, boltCore);
-  gfx->fillTriangle(cx - 3, cy + 108, cx + 22, cy + 108, cx - 15, cy + 178, boltCore);
-
-  gfx->setTextColor(WHITE, 0x0841);
-  gfx->setTextSize(4);
-  gfx->setCursor(305, 355);
-  gfx->print("STORM OS");
-
-  gfx->drawRoundRect(250, 410, 300, 16, 8, 0x4A69);
-  for (int i = 0; i <= 292; i += 8) {
-    gfx->fillRoundRect(254, 414, i, 8, 4, accentColor);
-    delay(25);
-  }
-  delay(250);
-}
-
-// ==========================================
-// LOCK SCREEN & PIN PAD (4095)
-// ==========================================
-void drawLockScreen() {
-  gfx->fillScreen(0x0862);
-  gfx->drawCircle(400, 190, 130, 0x18E3);
-
-  gfx->setTextColor(WHITE, 0x0862);
-  gfx->setTextSize(6);
-  String t = getTimeString();
-  gfx->setCursor(255, 145);
-  gfx->print(t);
-
-  gfx->setTextSize(2);
-  gfx->setTextColor(accentColor, 0x0862);
-  gfx->setCursor(315, 225);
-  gfx->print("STORM OS LOCKED");
-
-  gfx->fillRoundRect(280, 340, 240, 60, 30, accentColor);
-  gfx->setTextColor(BLACK, accentColor);
-  gfx->setTextSize(3);
-  gfx->setCursor(322, 358);
-  gfx->print("UNLOCK");
-}
-
-void drawPinScreen() {
-  gfx->fillScreen(0x0841);
-  gfx->setTextColor(WHITE, 0x0841);
-  gfx->setTextSize(3);
-  gfx->setCursor(295, 25);
-  gfx->print("ENTER PASSCODE");
-
-  gfx->fillRoundRect(275, 70, 250, 48, 12, 0x18E3);
+  // Cloud puffs
+  int puffs[4][4] = {
+    {310, 120, 85, 85},
+    {365, 95, 105, 105},
+    {430, 105, 95, 95},
+    {300, 145, 210, 65}
+  };
   for (int i = 0; i < 4; i++) {
-    int dx = 315 + i * 55;
+    lv_obj_t *c = lv_obj_create(scrBoot);
+    lv_obj_set_pos(c, puffs[i][0], puffs[i][1]);
+    lv_obj_set_size(c, puffs[i][2], puffs[i][3]);
+    lv_obj_set_style_radius(c, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(0x94A3B8), 0);
+    lv_obj_set_style_border_width(c, 0, 0);
+  }
+
+  // Lightning Bolt (using angled yellow bars)
+  lv_obj_t *bolt1 = lv_obj_create(scrBoot);
+  lv_obj_set_pos(bolt1, 385, 195);
+  lv_obj_set_size(bolt1, 26, 75);
+  lv_obj_set_style_bg_color(bolt1, lv_color_hex(0xFACC15), 0);
+  lv_obj_set_style_border_width(bolt1, 0, 0);
+  lv_obj_set_style_transform_angle(bolt1, 200, 0);
+
+  lv_obj_t *bolt2 = lv_obj_create(scrBoot);
+  lv_obj_set_pos(bolt2, 405, 250);
+  lv_obj_set_size(bolt2, 22, 85);
+  lv_obj_set_style_bg_color(bolt2, lv_color_hex(0xFDE047), 0);
+  lv_obj_set_style_border_width(bolt2, 0, 0);
+  lv_obj_set_style_transform_angle(bolt2, 220, 0);
+
+  // STORM OS Title
+  lv_obj_t *title = lv_label_create(scrBoot);
+  lv_label_set_text(title, "STORM OS");
+  lv_obj_set_style_text_font(title, &lv_font_montserrat_36, 0);
+  lv_obj_set_style_text_color(title, lv_color_white(), 0);
+  lv_obj_align(title, LV_ALIGN_CENTER, 0, 115);
+
+  // Loading Bar
+  bootBar = lv_bar_create(scrBoot);
+  lv_obj_set_size(bootBar, 320, 16);
+  lv_obj_align(bootBar, LV_ALIGN_CENTER, 0, 165);
+  lv_obj_set_style_bg_color(bootBar, lv_color_hex(0x1E293B), LV_PART_MAIN);
+  lv_obj_set_style_bg_color(bootBar, lv_color_hex(0x38BDF8), LV_PART_INDICATOR);
+
+  for (int p = 0; p <= 100; p += 5) {
+    lv_bar_set_value(bootBar, p, LV_ANIM_OFF);
+    lv_timer_handler();
+    delay(40);
+  }
+  delay(200);
+}
+
+// ==========================================
+// 2. LOCK SCREEN & 4095 PIN PAD
+// ==========================================
+void showLockScreen() {
+  scrLock = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrLock, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrLock);
+
+  lblClockLock = lv_label_create(scrLock);
+  lv_label_set_text(lblClockLock, getTimeString().c_str());
+  lv_obj_set_style_text_font(lblClockLock, &lv_font_montserrat_36, 0);
+  lv_obj_set_style_text_color(lblClockLock, lv_color_white(), 0);
+  lv_obj_align(lblClockLock, LV_ALIGN_CENTER, 0, -60);
+
+  lv_obj_t *sub = lv_label_create(scrLock);
+  lv_label_set_text(sub, "STORM OS  |  TAP TO UNLOCK");
+  lv_obj_set_style_text_color(sub, lv_color_hex(0x38BDF8), 0);
+  lv_obj_align(sub, LV_ALIGN_CENTER, 0, 0);
+
+  lv_obj_t *btn = lv_btn_create(scrLock);
+  lv_obj_set_size(btn, 220, 60);
+  lv_obj_align(btn, LV_ALIGN_CENTER, 0, 90);
+  lv_obj_set_style_bg_color(btn, lv_color_hex(0x0284C7), 0);
+  lv_obj_set_style_radius(btn, 30, 0);
+  lv_obj_add_event_cb(btn, [](lv_event_t *e) { showPinScreen(); }, LV_EVENT_CLICKED, NULL);
+
+  lv_obj_t *lbl = lv_label_create(btn);
+  lv_label_set_text(lbl, "UNLOCK");
+  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+  lv_obj_center(lbl);
+}
+
+void updatePinDots() {
+  for (int i = 0; i < 4; i++) {
     if (i < (int)pinInput.length()) {
-      gfx->fillCircle(dx, 94, 10, pinError ? RED : accentColor);
+      lv_obj_set_style_bg_color(pinDots[i], lv_color_hex(0x38BDF8), 0);
     } else {
-      gfx->drawCircle(dx, 94, 10, LIGHTGREY);
+      lv_obj_set_style_bg_color(pinDots[i], lv_color_hex(0x334155), 0);
     }
   }
-  if (pinError) {
-    gfx->setTextColor(RED, 0x0841);
-    gfx->setTextSize(2);
-    gfx->setCursor(318, 124);
-    gfx->print("WRONG PIN (4095)");
+}
+
+void showPinScreen() {
+  pinInput = "";
+  scrPin = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrPin, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrPin);
+
+  lblPinStatus = lv_label_create(scrPin);
+  lv_label_set_text(lblPinStatus, "ENTER PASSCODE (4095)");
+  lv_obj_set_style_text_font(lblPinStatus, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(lblPinStatus, lv_color_white(), 0);
+  lv_obj_align(lblPinStatus, LV_ALIGN_TOP_MID, 0, 20);
+
+  for (int i = 0; i < 4; i++) {
+    pinDots[i] = lv_obj_create(scrPin);
+    lv_obj_set_size(pinDots[i], 22, 22);
+    lv_obj_set_style_radius(pinDots[i], LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(pinDots[i], lv_color_hex(0x334155), 0);
+    lv_obj_set_style_border_width(pinDots[i], 0, 0);
+    lv_obj_align(pinDots[i], LV_ALIGN_TOP_MID, -75 + i * 50, 68);
   }
 
-  const char* keys[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","OK"};
-  int startX = 235, startY = 150;
-  int btnW = 100, btnH = 68, gap = 15;
-
+  const char *keys[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","OK"};
   for (int i = 0; i < 12; i++) {
-    int col = i % 3;
-    int row = i / 3;
-    int bx = startX + col * (btnW + gap);
-    int by = startY + row * (btnH + gap);
-    uint16_t bg = (i == 11) ? accentColor : ((i == 9) ? 0x8800 : 0x2124);
-    uint16_t fg = (i == 11) ? BLACK : WHITE;
+    lv_obj_t *btn = lv_btn_create(scrPin);
+    lv_obj_set_size(btn, 105, 68);
+    lv_obj_set_pos(btn, 225 + (i % 3) * 120, 115 + (i / 3) * 82);
+    lv_obj_set_style_radius(btn, 16, 0);
+    lv_obj_set_style_bg_color(btn, (i == 9) ? lv_color_hex(0x991B1B) : ((i == 11) ? lv_color_hex(0x0284C7) : lv_color_hex(0x1E293B)), 0);
 
-    gfx->fillRoundRect(bx, by, btnW, btnH, 16, bg);
-    gfx->setTextColor(fg, bg);
-    gfx->setTextSize(3);
-    int txOff = (strlen(keys[i]) > 1) ? 22 : 42;
-    gfx->setCursor(bx + txOff, by + 22);
-    gfx->print(keys[i]);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_label_set_text(lbl, keys[i]);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+    lv_obj_center(lbl);
+
+    lv_obj_add_event_cb(btn, [](lv_event_t *e) {
+      lv_obj_t *b = lv_event_get_target(e);
+      const char *txt = lv_label_get_text(lv_obj_get_child(b, 0));
+      if (strcmp(txt, "CLR") == 0) {
+        pinInput = "";
+        lv_label_set_text(lblPinStatus, "ENTER PASSCODE");
+      } else if (strcmp(txt, "OK") == 0) {
+        if (pinInput == CORRECT_PIN) { showHomeScreen(); return; }
+        pinInput = "";
+        lv_label_set_text(lblPinStatus, "WRONG PASSCODE!");
+      } else if (pinInput.length() < 4) {
+        pinInput += txt;
+        if (pinInput == CORRECT_PIN) { showHomeScreen(); return; }
+      }
+      updatePinDots();
+    }, LV_EVENT_CLICKED, NULL);
   }
 }
 
 // ==========================================
-// HOME SCREEN
+// 3. HOME SCREEN
 // ==========================================
-struct AppIcon {
-  const char* name;
-  uint16_t color;
-  ScreenState target;
-};
+void showHomeScreen() {
+  scrHome = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrHome, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrHome);
+  addStatusBar(scrHome);
 
-AppIcon apps[6] = {
-  {"Flappy",   0xFD20, APP_FLAPPY},
-  {"Calc",     0x05FF, APP_CALC},
-  {"Notes",    0xFFE0, APP_NOTES},
-  {"Paint",    0xF81F, APP_PAINT},
-  {"Settings", 0x7BEF, APP_SETTINGS},
-  {"System",   0x07E0, APP_SYSINFO}
-};
-
-void drawHomeScreen() {
-  gfx->fillScreen(0x0841);
-  drawStatusBar();
-
-  gfx->setTextColor(WHITE, 0x0841);
-  gfx->setTextSize(2);
-  gfx->setCursor(40, 50);
-  gfx->print("Welcome to Storm OS");
-
-  int startX = 95, startY = 95;
-  int iconW = 150, iconH = 135, gapX = 80, gapY = 35;
+  struct AppDef { const char *name; uint32_t col; void (*fn)(); };
+  AppDef appList[6] = {
+    {"Flappy Bird", 0xF97316, openFlappy},
+    {"Calculator",  0x0284C7, openCalc},
+    {"Notes",       0xEAB308, openNotes},
+    {"Paint",       0xEC4899, openPaint},
+    {"Settings",    0x64748B, openSettings},
+    {"System Info", 0x16A34A, openSysInfo}
+  };
 
   for (int i = 0; i < 6; i++) {
-    int col = i % 3;
-    int row = i / 3;
-    int ix = startX + col * (iconW + gapX);
-    int iy = startY + row * (iconH + gapY);
+    lv_obj_t *card = lv_btn_create(scrHome);
+    lv_obj_set_size(card, 190, 145);
+    lv_obj_set_pos(card, 75 + (i % 3) * 230, 65 + (i / 3) * 175);
+    lv_obj_set_style_radius(card, 22, 0);
+    lv_obj_set_style_bg_color(card, lv_color_hex(appList[i].col), 0);
+    lv_obj_add_event_cb(card, [](lv_event_t *e) {
+      void (*fn)() = (void (*)())lv_event_get_user_data(e);
+      fn();
+    }, LV_EVENT_CLICKED, (void *)appList[i].fn);
 
-    gfx->fillRoundRect(ix, iy, iconW, iconH, 24, 0x18E3);
-    gfx->fillRoundRect(ix + 35, iy + 18, 80, 70, 18, apps[i].color);
-
-    gfx->setTextColor(BLACK, apps[i].color);
-    gfx->setTextSize(3);
-    gfx->setCursor(ix + 65, iy + 40);
-    gfx->print(apps[i].name[0]);
-
-    gfx->setTextColor(WHITE, 0x18E3);
-    gfx->setTextSize(2);
-    int labelX = ix + (iconW - strlen(apps[i].name) * 12) / 2;
-    gfx->setCursor(labelX, iy + 102);
-    gfx->print(apps[i].name);
+    lv_obj_t *lbl = lv_label_create(card);
+    lv_label_set_text(lbl, appList[i].name);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+    lv_obj_center(lbl);
   }
 
-  gfx->fillRect(0, 436, 800, 44, 0x10A2);
-  gfx->fillRoundRect(330, 442, 140, 32, 12, 0x8800);
-  gfx->setTextColor(WHITE, 0x8800);
-  gfx->setTextSize(2);
-  gfx->setCursor(368, 450);
-  gfx->print("LOCK");
+  // Lock button
+  lv_obj_t *lockBtn = lv_btn_create(scrHome);
+  lv_obj_set_size(lockBtn, 140, 36);
+  lv_obj_align(lockBtn, LV_ALIGN_BOTTOM_MID, 0, -6);
+  lv_obj_set_style_bg_color(lockBtn, lv_color_hex(0x991B1B), 0);
+  lv_obj_set_style_radius(lockBtn, 18, 0);
+  lv_obj_add_event_cb(lockBtn, [](lv_event_t *e) { showLockScreen(); }, LV_EVENT_CLICKED, NULL);
+  lv_obj_t *ll = lv_label_create(lockBtn);
+  lv_label_set_text(ll, "LOCK");
+  lv_obj_center(ll);
 }
 
 // ==========================================
-// APP 1: FLAPPY BIRD (60FPS)
+// APP 1: FLAPPY BIRD
 // ==========================================
-void initFlappy() {
-  birdY = 220;
-  birdVel = 0;
-  pipeX = 800;
-  pipeGapY = random(110, 310);
-  flappyScore = 0;
-  flappyGameOver = false;
-  gfx->fillScreen(0x3DDF);
-  drawStatusBar();
-  drawNavBar(true);
-}
+void openFlappy() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_hex(0x38BDF8), 0);
+  lv_obj_clear_flag(scrApp, LV_OBJ_FLAG_SCROLLABLE);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-void updateFlappy() {
-  if (millis() - lastFlappyFrame < 25) return;
-  lastFlappyFrame = millis();
+  birdY = 200; birdVel = 0; pipeX = 800; pipeGapY = 170;
+  flappyScore = 0; flappyDead = false;
 
-  if (flappyGameOver) return;
+  flappyPipeTop = lv_obj_create(scrApp);
+  lv_obj_set_style_bg_color(flappyPipeTop, lv_color_hex(0x16A34A), 0);
+  lv_obj_set_style_border_width(flappyPipeTop, 0, 0);
 
-  gfx->fillRect(140, (int)birdY - 16, 36, 32, 0x3DDF);
-  gfx->fillRect(pipeX, 32, 65, 404, 0x3DDF);
+  flappyPipeBot = lv_obj_create(scrApp);
+  lv_obj_set_style_bg_color(flappyPipeBot, lv_color_hex(0x16A34A), 0);
+  lv_obj_set_style_border_width(flappyPipeBot, 0, 0);
 
-  birdVel += 0.65;
-  birdY += birdVel;
-  pipeX -= 7;
+  flappyBird = lv_obj_create(scrApp);
+  lv_obj_set_size(flappyBird, 34, 28);
+  lv_obj_set_style_bg_color(flappyBird, lv_color_hex(0xFACC15), 0);
+  lv_obj_set_style_radius(flappyBird, 10, 0);
+  lv_obj_set_style_border_width(flappyBird, 0, 0);
 
-  if (pipeX < -65) {
-    pipeX = 800;
-    pipeGapY = random(110, 310);
-    flappyScore++;
-    if (flappyScore > flappyBest) flappyBest = flappyScore;
-  }
+  flappyHud = lv_label_create(scrApp);
+  lv_obj_set_pos(flappyHud, 20, 44);
+  lv_obj_set_style_text_font(flappyHud, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(flappyHud, lv_color_black(), 0);
 
-  int gapH = 135;
-  gfx->fillRect(pipeX, 32, 60, pipeGapY - 32, 0x05E0);
-  gfx->fillRect(pipeX, pipeGapY + gapH, 60, 436 - (pipeGapY + gapH), 0x05E0);
+  lv_obj_add_event_cb(scrApp, [](lv_event_t *e) {
+    if (flappyDead) { openFlappy(); }
+    else { birdVel = -8.5f; }
+  }, LV_EVENT_PRESSED, NULL);
 
-  gfx->fillRoundRect(142, (int)birdY - 14, 30, 26, 8, 0xFFE0);
-  gfx->fillCircle(164, (int)birdY - 6, 4, BLACK);
-  gfx->fillTriangle(172, (int)birdY - 2, 172, (int)birdY + 6, 180, (int)birdY + 2, 0xFD20);
+  flappyTimer = lv_timer_create([](lv_timer_t *t) {
+    if (flappyDead) return;
+    birdVel += 0.65f;
+    birdY += birdVel;
+    pipeX -= 8;
+    if (pipeX < -65) {
+      pipeX = 800;
+      pipeGapY = random(90, 260);
+      flappyScore++;
+      if (flappyScore > flappyBest) flappyBest = flappyScore;
+    }
+    lv_obj_set_pos(flappyBird, 140, (int)birdY);
+    lv_obj_set_pos(flappyPipeTop, pipeX, 34);
+    lv_obj_set_size(flappyPipeTop, 60, pipeGapY - 34);
+    lv_obj_set_pos(flappyPipeBot, pipeX, pipeGapY + 145);
+    lv_obj_set_size(flappyPipeBot, 60, 430 - (pipeGapY + 145));
 
-  gfx->fillRect(15, 40, 220, 28, 0x3DDF);
-  gfx->setTextColor(BLACK, 0x3DDF);
-  gfx->setTextSize(2);
-  gfx->setCursor(20, 45);
-  gfx->printf("Score: %d  Best: %d", flappyScore, flappyBest);
+    char buf[40];
+    sprintf(buf, "Score: %d   Best: %d", flappyScore, flappyBest);
+    lv_label_set_text(flappyHud, buf);
 
-  bool hitPipe = (172 > pipeX && 142 < pipeX + 60) &&
-                 (birdY - 14 < pipeGapY || birdY + 12 > pipeGapY + gapH);
-  if (birdY < 45 || birdY > 422 || hitPipe) {
-    flappyGameOver = true;
-    gfx->fillRoundRect(240, 170, 320, 130, 20, 0x18E3);
-    gfx->setTextColor(WHITE, 0x18E3);
-    gfx->setTextSize(3);
-    gfx->setCursor(305, 195);
-    gfx->print("GAME OVER");
-    gfx->setTextSize(2);
-    gfx->setCursor(285, 245);
-    gfx->print("Tap screen to retry");
-  }
+    bool hit = (174 > pipeX && 140 < pipeX + 60) &&
+               (birdY < pipeGapY || birdY + 28 > pipeGapY + 145);
+    if (birdY < 34 || birdY > 405 || hit) {
+      flappyDead = true;
+      lv_label_set_text(flappyHud, "GAME OVER! Tap screen to retry");
+    }
+  }, 25, NULL);
 }
 
 // ==========================================
 // APP 2: CALCULATOR
 // ==========================================
-void drawCalc() {
-  gfx->fillScreen(0x0841);
-  drawStatusBar();
-  drawNavBar(true);
+void openCalc() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-  gfx->fillRoundRect(180, 48, 440, 68, 12, 0x18E3);
-  gfx->setTextColor(WHITE, 0x18E3);
-  gfx->setTextSize(4);
-  gfx->setCursor(200, 68);
-  gfx->print(calcDisplay);
+  lv_obj_t *box = lv_obj_create(scrApp);
+  lv_obj_set_size(box, 440, 62);
+  lv_obj_align(box, LV_ALIGN_TOP_MID, 0, 44);
+  lv_obj_set_style_bg_color(box, lv_color_hex(0x1E293B), 0);
 
-  const char* btns[16] = {
-    "7","8","9","/",
-    "4","5","6","*",
-    "1","2","3","-",
-    "C","0","=","+"
-  };
-  int sx = 180, sy = 130, bw = 100, bh = 66, gap = 12;
+  lblCalc = lv_label_create(box);
+  lv_label_set_text(lblCalc, calcDisp.c_str());
+  lv_obj_set_style_text_font(lblCalc, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(lblCalc, lv_color_white(), 0);
+  lv_obj_align(lblCalc, LV_ALIGN_RIGHT_MID, -10, 0);
+
+  const char *btns[16] = {"7","8","9","/","4","5","6","*","1","2","3","-","C","0","=","+"};
   for (int i = 0; i < 16; i++) {
-    int c = i % 4, r = i / 4;
-    int bx = sx + c * (bw + gap);
-    int by = sy + r * (bh + gap);
-    uint16_t bg = (c == 3 || i == 14) ? accentColor : (i == 12 ? 0x8800 : 0x2124);
-    uint16_t fg = (c == 3 || i == 14) ? BLACK : WHITE;
-    gfx->fillRoundRect(bx, by, bw, bh, 12, bg);
-    gfx->setTextColor(fg, bg);
-    gfx->setTextSize(3);
-    gfx->setCursor(bx + 40, by + 20);
-    gfx->print(btns[i]);
+    lv_obj_t *b = lv_btn_create(scrApp);
+    lv_obj_set_size(b, 100, 64);
+    lv_obj_set_pos(b, 180 + (i % 4) * 112, 118 + (i / 4) * 76);
+    lv_obj_set_style_bg_color(b, (i % 4 == 3 || i == 14) ? lv_color_hex(0x0284C7) : (i == 12 ? lv_color_hex(0x991B1B) : lv_color_hex(0x1E293B)), 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, btns[i]);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+    lv_obj_center(l);
+
+    lv_obj_add_event_cb(b, [](lv_event_t *e) {
+      const char *k = lv_label_get_text(lv_obj_get_child(lv_event_get_target(e), 0));
+      if (strcmp(k, "C") == 0) { calcDisp = "0"; calcFirst = 0; calcOp = 0; calcReset = true; }
+      else if (strchr("+-*/", k[0])) { calcFirst = calcDisp.toDouble(); calcOp = k[0]; calcReset = true; }
+      else if (strcmp(k, "=") == 0) {
+        double sec = calcDisp.toDouble(), res = sec;
+        if (calcOp == '+') res = calcFirst + sec;
+        if (calcOp == '-') res = calcFirst - sec;
+        if (calcOp == '*') res = calcFirst * sec;
+        if (calcOp == '/' && sec != 0) res = calcFirst / sec;
+        calcDisp = String(res, 2);
+        if (calcDisp.endsWith(".00")) calcDisp.remove(calcDisp.length() - 3);
+        calcReset = true;
+      } else {
+        if (calcReset || calcDisp == "0") { calcDisp = k; calcReset = false; }
+        else if (calcDisp.length() < 12) { calcDisp += k; }
+      }
+      lv_label_set_text(lblCalc, calcDisp.c_str());
+    }, LV_EVENT_CLICKED, NULL);
   }
 }
 
 // ==========================================
-// APP 3: NOTES (WITH KEYBOARD)
+// APP 3: NOTES (WITH LVGL KEYBOARD)
 // ==========================================
-void drawNotes() {
-  gfx->fillScreen(0x0841);
-  drawStatusBar();
-  drawNavBar(true);
+void openNotes() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-  gfx->fillRoundRect(30, 44, 740, 155, 12, 0x18E3);
-  gfx->setTextColor(WHITE, 0x18E3);
-  gfx->setTextSize(2);
-  gfx->setCursor(45, 58);
-  gfx->print(noteText + "_");
+  taNotes = lv_textarea_create(scrApp);
+  lv_obj_set_size(taNotes, 740, 145);
+  lv_obj_align(taNotes, LV_ALIGN_TOP_MID, 0, 44);
+  lv_textarea_set_text(taNotes, prefs.getString("note", "Welcome to Storm OS!").c_str());
 
-  const char* row1 = "QWERTYUIOP";
-  const char* row2 = "ASDFGHJKL";
-  const char* row3 = "ZXCVBNM";
-
-  for (int i = 0; i < 10; i++) {
-    int bx = 35 + i * 74, by = 212;
-    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    gfx->setTextColor(WHITE, 0x2965);
-    gfx->setCursor(bx + 25, by + 16);
-    gfx->print(row1[i]);
-  }
-  for (int i = 0; i < 9; i++) {
-    int bx = 70 + i * 74, by = 270;
-    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    gfx->setTextColor(WHITE, 0x2965);
-    gfx->setCursor(bx + 25, by + 16);
-    gfx->print(row2[i]);
-  }
-  for (int i = 0; i < 7; i++) {
-    int bx = 144 + i * 74, by = 328;
-    gfx->fillRoundRect(bx, by, 66, 50, 8, 0x2965);
-    gfx->setTextColor(WHITE, 0x2965);
-    gfx->setCursor(bx + 25, by + 16);
-    gfx->print(row3[i]);
-  }
-  gfx->fillRoundRect(220, 384, 260, 44, 8, 0x2965);
-  gfx->setCursor(315, 398);
-  gfx->print("SPACE");
-
-  gfx->fillRoundRect(500, 384, 120, 44, 8, 0x8800);
-  gfx->setCursor(530, 398);
-  gfx->print("DEL");
-
-  gfx->fillRoundRect(640, 384, 120, 44, 8, accentColor);
-  gfx->setTextColor(BLACK, accentColor);
-  gfx->setCursor(672, 398);
-  gfx->print("SAVE");
+  lv_obj_t *kb = lv_keyboard_create(scrApp);
+  lv_obj_set_size(kb, 760, 225);
+  lv_obj_align(kb, LV_ALIGN_TOP_MID, 0, 200);
+  lv_keyboard_set_textarea(kb, taNotes);
+  lv_obj_add_event_cb(kb, [](lv_event_t *e) {
+    prefs.putString("note", lv_textarea_get_text(taNotes));
+  }, LV_EVENT_READY, NULL);
 }
 
 // ==========================================
 // APP 4: PAINT
 // ==========================================
-void drawPaint() {
-  gfx->fillScreen(WHITE);
-  drawStatusBar();
-  drawNavBar(true);
+void openPaint() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_white(), 0);
+  lv_obj_clear_flag(scrApp, LV_OBJ_FLAG_SCROLLABLE);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-  uint16_t colors[6] = {BLACK, RED, GREEN, BLUE, YELLOW, MAGENTA};
-  for (int i = 0; i < 6; i++) {
-    gfx->fillRect(20 + i * 65, 38, 55, 36, colors[i]);
-    gfx->drawRect(20 + i * 65, 38, 55, 36, DARKGREY);
-  }
-  gfx->fillRoundRect(660, 38, 120, 36, 8, 0x8800);
-  gfx->setTextColor(WHITE, 0x8800);
-  gfx->setTextSize(2);
-  gfx->setCursor(688, 48);
-  gfx->print("CLEAR");
+  lv_obj_add_event_cb(scrApp, [](lv_event_t *e) {
+    lv_indev_t *indev = lv_indev_get_act();
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    if (p.y > 40 && p.y < 430) {
+      lv_obj_t *dot = lv_obj_create(scrApp);
+      lv_obj_set_size(dot, 14, 14);
+      lv_obj_set_pos(dot, p.x - 7, p.y - 7);
+      lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+      lv_obj_set_style_bg_color(dot, lv_color_hex(0x0284C7), 0);
+      lv_obj_set_style_border_width(dot, 0, 0);
+    }
+  }, LV_EVENT_PRESSING, NULL);
 }
 
 // ==========================================
 // APP 5: SETTINGS
 // ==========================================
-void drawSettings() {
-  gfx->fillScreen(0x0841);
-  drawStatusBar();
-  drawNavBar(true);
+void openSettings() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-  gfx->setTextColor(WHITE, 0x0841);
-  gfx->setTextSize(3);
-  gfx->setCursor(40, 50);
-  gfx->print("Storm OS Settings");
+  lv_obj_t *lbl = lv_label_create(scrApp);
+  lv_label_set_text(lbl, "Screen Brightness");
+  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+  lv_obj_set_pos(lbl, 60, 70);
 
-  gfx->fillRoundRect(40, 100, 720, 75, 14, 0x18E3);
-  gfx->setTextSize(2);
-  gfx->setCursor(60, 128);
-  gfx->printf("Screen Brightness: %d%%", (brightness * 100) / 255);
+  lv_obj_t *slider = lv_slider_create(scrApp);
+  lv_obj_set_size(slider, 680, 24);
+  lv_obj_set_pos(slider, 60, 115);
+  lv_slider_set_range(slider, 15, 100);
+  lv_slider_set_value(slider, (int)(backlightLevel * 100), LV_ANIM_OFF);
+  lv_obj_add_event_cb(slider, [](lv_event_t *e) {
+    int v = lv_slider_get_value(lv_event_get_target(e));
+    backlightLevel = v / 100.0f;
+    smartdisplay_lcd_set_backlight(backlightLevel);
+  }, LV_EVENT_VALUE_CHANGED, NULL);
 
-  gfx->fillRoundRect(500, 112, 100, 50, 10, 0x2965);
-  gfx->setCursor(540, 128);
-  gfx->print("-");
-  gfx->fillRoundRect(620, 112, 100, 50, 10, accentColor);
-  gfx->setTextColor(BLACK, accentColor);
-  gfx->setCursor(662, 128);
-  gfx->print("+");
+  lv_obj_t *btnHr = lv_btn_create(scrApp);
+  lv_obj_set_size(btnHr, 180, 56);
+  lv_obj_set_pos(btnHr, 60, 180);
+  lv_obj_add_event_cb(btnHr, [](lv_event_t *e) { startHour = (startHour + 1) % 24; openSettings(); }, LV_EVENT_CLICKED, NULL);
+  lv_obj_t *lh = lv_label_create(btnHr);
+  lv_label_set_text(lh, "+1 Hour");
+  lv_obj_center(lh);
 
-  gfx->fillRoundRect(40, 195, 720, 85, 14, 0x18E3);
-  gfx->setTextColor(WHITE, 0x18E3);
-  gfx->setCursor(60, 228);
-  gfx->print("Theme Accent:");
-
-  uint16_t themes[4] = {0x05FF, 0x07E0, 0xFD20, 0xF81F};
-  for (int i = 0; i < 4; i++) {
-    gfx->fillCircle(340 + i * 95, 237, 26, themes[i]);
-    if (accentColor == themes[i]) {
-      gfx->drawCircle(340 + i * 95, 237, 30, WHITE);
-    }
-  }
-
-  gfx->fillRoundRect(40, 300, 720, 75, 14, 0x18E3);
-  gfx->setTextColor(WHITE, 0x18E3);
-  gfx->setCursor(60, 328);
-  gfx->print("Adjust Clock:");
-
-  gfx->fillRoundRect(420, 312, 140, 50, 10, 0x2965);
-  gfx->setCursor(450, 328);
-  gfx->print("+1 Hour");
-
-  gfx->fillRoundRect(580, 312, 140, 50, 10, 0x2965);
-  gfx->setCursor(612, 328);
-  gfx->print("+1 Min");
+  lv_obj_t *btnMin = lv_btn_create(scrApp);
+  lv_obj_set_size(btnMin, 180, 56);
+  lv_obj_set_pos(btnMin, 260, 180);
+  lv_obj_add_event_cb(btnMin, [](lv_event_t *e) { startMin = (startMin + 1) % 60; openSettings(); }, LV_EVENT_CLICKED, NULL);
+  lv_obj_t *lm = lv_label_create(btnMin);
+  lv_label_set_text(lm, "+1 Minute");
+  lv_obj_center(lm);
 }
 
 // ==========================================
-// APP 6: SYSTEM & STORAGE INFO
+// APP 6: SYSTEM INFO
 // ==========================================
-void drawSysInfo() {
-  gfx->fillScreen(0x0841);
-  drawStatusBar();
-  drawNavBar(true);
+void openSysInfo() {
+  scrApp = lv_obj_create(NULL);
+  lv_obj_set_style_bg_color(scrApp, lv_color_hex(0x090D16), 0);
+  lv_scr_load(scrApp);
+  addStatusBar(scrApp);
+  addHomeButton(scrApp);
 
-  gfx->fillRoundRect(40, 55, 720, 355, 16, 0x18E3);
-  gfx->setTextColor(accentColor, 0x18E3);
-  gfx->setTextSize(3);
-  gfx->setCursor(70, 80);
-  gfx->print("STORM OS v1.0 - SYSTEM INFO");
+  char info[320];
+  sprintf(info,
+    "STORM OS v1.0 (Official 8048S050C Driver)\n\n"
+    "CPU: ESP32-S3 Dual-Core @ %d MHz\n"
+    "Internal Flash: %d MB (Zero SD Card Needed)\n"
+    "Free Heap RAM: %d KB\n"
+    "Free PSRAM: %d KB\n"
+    "Display: 800x480 IPS RGB + GT911 Touch",
+    ESP.getCpuFreqMHz(),
+    ESP.getFlashChipSize() / (1024 * 1024),
+    ESP.getFreeHeap() / 1024,
+    ESP.getFreePsram() / 1024);
 
-  gfx->setTextColor(WHITE, 0x18E3);
-  gfx->setTextSize(2);
-  gfx->setCursor(70, 140);
-  gfx->printf("Chip: ESP32-S3 Dual-Core @ %d MHz", ESP.getCpuFreqMHz());
-  gfx->setCursor(70, 180);
-  gfx->printf("Total Flash: %d MB (Internal Storage)", ESP.getFlashChipSize() / (1024 * 1024));
-  gfx->setCursor(70, 220);
-  gfx->printf("Free Heap RAM: %d KB", ESP.getFreeHeap() / 1024);
-  gfx->setCursor(70, 260);
-  gfx->printf("Free PSRAM: %d KB", ESP.getFreePsram() / 1024);
-  gfx->setCursor(70, 300);
-  gfx->print("Display: 800x480 IPS RGB (ST7262 + GT911)");
-  gfx->setCursor(70, 340);
-  gfx->print("SD Card Required: NONE (100% Internal)");
+  lv_obj_t *lbl = lv_label_create(scrApp);
+  lv_label_set_text(lbl, info);
+  lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+  lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
+  lv_obj_set_pos(lbl, 50, 60);
 }
 
 // ==========================================
-// NAVIGATION & TOUCH ROUTER
+// SETUP & LOOP
 // ==========================================
-void switchScreen(ScreenState next) {
-  currentScreen = next;
-  switch (next) {
-    case SCREEN_LOCK:  drawLockScreen(); break;
-    case SCREEN_PIN:   pinInput = ""; pinError = false; drawPinScreen(); break;
-    case SCREEN_HOME:  drawHomeScreen(); break;
-    case APP_FLAPPY:   initFlappy(); break;
-    case APP_CALC:     drawCalc(); break;
-    case APP_NOTES:    drawNotes(); break;
-    case APP_PAINT:    drawPaint(); break;
-    case APP_SETTINGS: drawSettings(); break;
-    case APP_SYSINFO:  drawSysInfo(); break;
-    default: break;
-  }
-}
-
-void handleTouch() {
-  ts.read();
-  if (!ts.isTouched) return;
-
-  int x = map(ts.points[0].x, 800, 0, 0, 799);
-  int y = map(ts.points[0].y, 480, 0, 0, 479);
-  if (x < 0) x = ts.points[0].x;
-  if (y < 0) y = ts.points[0].y;
-
-  if (currentScreen == APP_PAINT && y > 80 && y < 432) {
-    gfx->fillCircle(x, y, 6, brushColor);
-    return;
-  }
-
-  if (millis() - lastTouchTime < 180) return;
-  lastTouchTime = millis();
-
-  if (currentScreen >= APP_FLAPPY && inRect(x, y, 330, 442, 140, 32)) {
-    switchScreen(SCREEN_HOME);
-    return;
-  }
-
-  if (currentScreen == SCREEN_LOCK) {
-    if (inRect(x, y, 280, 340, 240, 60)) {
-      switchScreen(SCREEN_PIN);
-    }
-  }
-  else if (currentScreen == SCREEN_PIN) {
-    const char* keys[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","OK"};
-    int startX = 235, startY = 150, btnW = 100, btnH = 68, gap = 15;
-    for (int i = 0; i < 12; i++) {
-      int bx = startX + (i % 3) * (btnW + gap);
-      int by = startY + (i / 3) * (btnH + gap);
-      if (inRect(x, y, bx, by, btnW, btnH)) {
-        if (i == 9) {
-          pinInput = "";
-          pinError = false;
-        } else if (i == 11) {
-          if (pinInput == CORRECT_PIN) {
-            switchScreen(SCREEN_HOME);
-            return;
-          } else {
-            pinError = true;
-            pinInput = "";
-          }
-        } else if (pinInput.length() < 4) {
-          pinError = false;
-          pinInput += keys[i];
-          if (pinInput == CORRECT_PIN) {
-            switchScreen(SCREEN_HOME);
-            return;
-          }
-        }
-        drawPinScreen();
-        break;
-      }
-    }
-  }
-  else if (currentScreen == SCREEN_HOME) {
-    if (inRect(x, y, 330, 442, 140, 32)) {
-      switchScreen(SCREEN_LOCK);
-      return;
-    }
-    int startX = 95, startY = 95, iconW = 150, iconH = 135, gapX = 80, gapY = 35;
-    for (int i = 0; i < 6; i++) {
-      int ix = startX + (i % 3) * (iconW + gapX);
-      int iy = startY + (i / 3) * (iconH + gapY);
-      if (inRect(x, y, ix, iy, iconW, iconH)) {
-        switchScreen(apps[i].target);
-        return;
-      }
-    }
-  }
-  else if (currentScreen == APP_FLAPPY) {
-    if (flappyGameOver) {
-      initFlappy();
-    } else {
-      birdVel = -8.5;
-    }
-  }
-  else if (currentScreen == APP_CALC) {
-    const char* btns[16] = {"7","8","9","/","4","5","6","*","1","2","3","-","C","0","=","+"};
-    int sx = 180, sy = 130, bw = 100, bh = 66, gap = 12;
-    for (int i = 0; i < 16; i++) {
-      int bx = sx + (i % 4) * (bw + gap);
-      int by = sy + (i / 4) * (bh + gap);
-      if (inRect(x, y, bx, by, bw, bh)) {
-        String k = btns[i];
-        if (k == "C") {
-          calcDisplay = "0"; calcFirstNum = 0; calcOp = 0; calcNewInput = true;
-        } else if (k == "+" || k == "-" || k == "*" || k == "/") {
-          calcFirstNum = calcDisplay.toDouble();
-          calcOp = k[0];
-          calcNewInput = true;
-        } else if (k == "=") {
-          double second = calcDisplay.toDouble();
-          double res = second;
-          if (calcOp == '+') res = calcFirstNum + second;
-          if (calcOp == '-') res = calcFirstNum - second;
-          if (calcOp == '*') res = calcFirstNum * second;
-          if (calcOp == '/' && second != 0) res = calcFirstNum / second;
-          calcDisplay = String(res, 2);
-          if (calcDisplay.endsWith(".00")) calcDisplay.remove(calcDisplay.length() - 3);
-          calcNewInput = true;
-        } else {
-          if (calcNewInput || calcDisplay == "0") {
-            calcDisplay = k;
-            calcNewInput = false;
-          } else if (calcDisplay.length() < 12) {
-            calcDisplay += k;
-          }
-        }
-        drawCalc();
-        break;
-      }
-    }
-  }
-  else if (currentScreen == APP_NOTES) {
-    const char* row1 = "QWERTYUIOP";
-    const char* row2 = "ASDFGHJKL";
-    const char* row3 = "ZXCVBNM";
-    for (int i = 0; i < 10; i++) {
-      if (inRect(x, y, 35 + i * 74, 212, 66, 50)) { noteText += row1[i]; drawNotes(); return; }
-    }
-    for (int i = 0; i < 9; i++) {
-      if (inRect(x, y, 70 + i * 74, 270, 66, 50)) { noteText += row2[i]; drawNotes(); return; }
-    }
-    for (int i = 0; i < 7; i++) {
-      if (inRect(x, y, 144 + i * 74, 328, 66, 50)) { noteText += row3[i]; drawNotes(); return; }
-    }
-    if (inRect(x, y, 220, 384, 260, 44)) { noteText += " "; drawNotes(); }
-    else if (inRect(x, y, 500, 384, 120, 44) && noteText.length() > 0) {
-      noteText.remove(noteText.length() - 1); drawNotes();
-    }
-    else if (inRect(x, y, 640, 384, 120, 44)) {
-      prefs.putString("note", noteText);
-      gfx->fillRoundRect(300, 100, 200, 40, 10, GREEN);
-      gfx->setTextColor(BLACK, GREEN);
-      gfx->setCursor(355, 112);
-      gfx->print("SAVED!");
-      delay(400);
-      drawNotes();
-    }
-  }
-  else if (currentScreen == APP_PAINT) {
-    uint16_t colors[6] = {BLACK, RED, GREEN, BLUE, YELLOW, MAGENTA};
-    for (int i = 0; i < 6; i++) {
-      if (inRect(x, y, 20 + i * 65, 38, 55, 36)) { brushColor = colors[i]; return; }
-    }
-    if (inRect(x, y, 660, 38, 120, 36)) { drawPaint(); }
-  }
-  else if (currentScreen == APP_SETTINGS) {
-    if (inRect(x, y, 500, 112, 100, 50)) {
-      brightness = max(40, brightness - 30);
-      analogWrite(TFT_BL, brightness);
-      drawSettings();
-    } else if (inRect(x, y, 620, 112, 100, 50)) {
-      brightness = min(255, brightness + 30);
-      analogWrite(TFT_BL, brightness);
-      drawSettings();
-    }
-    uint16_t themes[4] = {0x05FF, 0x07E0, 0xFD20, 0xF81F};
-    for (int i = 0; i < 4; i++) {
-      if (inRect(x, y, 310 + i * 95, 207, 60, 60)) {
-        accentColor = themes[i];
-        drawSettings();
-        return;
-      }
-    }
-    if (inRect(x, y, 420, 312, 140, 50)) { startHour = (startHour + 1) % 24; drawSettings(); }
-    if (inRect(x, y, 580, 312, 140, 50)) { startMin = (startMin + 1) % 60; drawSettings(); }
-  }
-}
-
 void setup() {
   Serial.begin(115200);
   prefs.begin("stormos", false);
-  noteText = prefs.getString("note", "WELCOME TO STORM OS!");
 
-  gfx->begin();
-  pinMode(TFT_BL, OUTPUT);
-  analogWrite(TFT_BL, brightness);
-
-  ts.begin();
-  ts.setRotation(ROTATION_INVERTED);
+  smartdisplay_init();
+  smartdisplay_lcd_set_backlight(backlightLevel);
 
   bootMillis = millis();
-  runBootAnimation();
-  switchScreen(SCREEN_LOCK);
+  runBootScreen();
+  showLockScreen();
 }
 
 void loop() {
-  handleTouch();
-  if (currentScreen == APP_FLAPPY) {
-    updateFlappy();
-  }
+  lv_timer_handler();
+  delay(5);
 }
