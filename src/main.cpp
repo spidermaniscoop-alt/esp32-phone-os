@@ -50,17 +50,19 @@ public:
       cfg.pin_vsync   = GPIO_NUM_41;
       cfg.pin_hsync   = GPIO_NUM_39;
       cfg.pin_pclk    = GPIO_NUM_42;
-      cfg.freq_write  = 14000000;
+      cfg.freq_write  = 16000000;
 
       cfg.hsync_polarity    = 0;
       cfg.hsync_front_porch = 8;
       cfg.hsync_pulse_width = 4;
-      cfg.hsync_back_porch  = 8;
+      cfg.hsync_back_porch  = 43;
       cfg.vsync_polarity    = 0;
       cfg.vsync_front_porch = 8;
       cfg.vsync_pulse_width = 4;
-      cfg.vsync_back_porch  = 8;
-      cfg.pclk_idle_high    = 1;
+      cfg.vsync_back_porch  = 12;
+      cfg.pclk_active_neg   = 1;
+      cfg.de_idle_high      = 0;
+      cfg.pclk_idle_high    = 0;
       _bus_instance.config(cfg);
     }
     _panel_instance.setBus(&_bus_instance);
@@ -84,7 +86,7 @@ public:
       cfg.i2c_port = 0;
       cfg.pin_sda = GPIO_NUM_19;
       cfg.pin_scl = GPIO_NUM_20;
-      cfg.pin_rst = GPIO_NUM_38;
+      cfg.pin_rst = -1;
       cfg.freq = 400000;
       _touch_instance.config(cfg);
     }
@@ -114,17 +116,15 @@ enum ScreenState {
 
 ScreenState currentScreen = SCREEN_BOOT;
 uint16_t accentColor = 0x05FF; // Electric Cyan
-int brightness = 220;
+int brightness = 240;
 String pinInput = "";
 const String CORRECT_PIN = "4095";
 bool pinError = false;
 
 // Touch debounce
-uint16_t tx = 0, ty = 0;
-bool touched = false;
 unsigned long lastTouchTime = 0;
 
-// Simulated / NTP Clock
+// Simulated Clock
 unsigned long bootMillis = 0;
 int startHour = 12, startMin = 0;
 
@@ -144,7 +144,6 @@ bool calcNewInput = true;
 
 // 3. Notes
 String noteText = "";
-bool capsLock = true;
 
 // 4. Paint
 uint16_t brushColor = TFT_CYAN;
@@ -179,7 +178,6 @@ void drawStatusBar() {
   tft.setCursor(350, 8);
   tft.print(t);
 
-  // WiFi & Battery Icons
   tft.setCursor(640, 8);
   tft.setTextColor(WiFi.status() == WL_CONNECTED ? TFT_GREEN : TFT_LIGHTGREY, 0x10A2);
   tft.print(WiFi.status() == WL_CONNECTED ? "WiFi" : "NoWiFi");
@@ -204,9 +202,8 @@ void drawNavBar(bool showBack = true) {
 // BOOT SCREEN (CLOUD + LIGHTNING + STORM OS)
 // ==========================================
 void runBootAnimation() {
-  tft.fillScreen(0x0841); // Deep storm navy
+  tft.fillScreen(0x0841);
 
-  // Draw Storm Cloud (overlapping circles + base)
   int cx = 400, cy = 155;
   uint16_t cloudDark = 0x4A69;
   uint16_t cloudLight = 0x7BEF;
@@ -216,22 +213,19 @@ void runBootAnimation() {
   tft.fillCircle(cx + 30, cy - 10, 48, cloudLight);
   tft.fillRoundRect(cx - 95, cy + 5, 190, 50, 20, cloudLight);
 
-  // Draw Glowing Lightning Bolt coming down from cloud
-  uint16_t boltGlow = 0xFD20; // Orange-gold
-  uint16_t boltCore = 0xFFE0; // Bright yellow
+  uint16_t boltGlow = 0xFD20;
+  uint16_t boltCore = 0xFFE0;
   tft.fillTriangle(cx + 5, cy + 45, cx - 28, cy + 115, cx + 10, cy + 115, boltGlow);
   tft.fillTriangle(cx - 5, cy + 105, cx + 28, cy + 105, cx - 18, cy + 185, boltGlow);
 
   tft.fillTriangle(cx + 3, cy + 50, cx - 22, cy + 112, cx + 8, cy + 112, boltCore);
   tft.fillTriangle(cx - 3, cy + 108, cx + 22, cy + 108, cx - 15, cy + 178, boltCore);
 
-  // Text: STORM OS
   tft.setTextColor(TFT_WHITE, 0x0841);
   tft.setTextSize(4);
   tft.setCursor(305, 355);
   tft.print("STORM OS");
 
-  // Loading bar
   tft.drawRoundRect(250, 410, 300, 16, 8, 0x4A69);
   for (int i = 0; i <= 292; i += 8) {
     tft.fillRoundRect(254, 414, i, 8, 4, accentColor);
@@ -245,7 +239,6 @@ void runBootAnimation() {
 // ==========================================
 void drawLockScreen() {
   tft.fillScreen(0x0862);
-  // Subtle storm accent ring
   tft.drawCircle(400, 190, 130, 0x18E3);
 
   tft.setTextColor(TFT_WHITE, 0x0862);
@@ -259,7 +252,6 @@ void drawLockScreen() {
   tft.setCursor(315, 225);
   tft.print("STORM OS LOCKED");
 
-  // Unlock button
   tft.fillRoundRect(280, 340, 240, 60, 30, accentColor);
   tft.setTextColor(TFT_BLACK, accentColor);
   tft.setTextSize(3);
@@ -274,11 +266,10 @@ void drawPinScreen() {
   tft.setCursor(295, 25);
   tft.print("ENTER PASSCODE");
 
-  // PIN Dots box
   tft.fillRoundRect(275, 70, 250, 48, 12, 0x18E3);
   for (int i = 0; i < 4; i++) {
     int dx = 315 + i * 55;
-    if (i < pinInput.length()) {
+    if (i < (int)pinInput.length()) {
       tft.fillCircle(dx, 94, 10, pinError ? TFT_RED : accentColor);
     } else {
       tft.drawCircle(dx, 94, 10, TFT_LIGHTGREY);
@@ -291,7 +282,6 @@ void drawPinScreen() {
     tft.print("WRONG PIN (4095)");
   }
 
-  // Keypad 1-9, C, 0, OK
   const char* keys[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","OK"};
   int startX = 235, startY = 150;
   int btnW = 100, btnH = 68, gap = 15;
@@ -335,13 +325,11 @@ void drawHomeScreen() {
   tft.fillScreen(0x0841);
   drawStatusBar();
 
-  // Welcome Header
   tft.setTextColor(TFT_WHITE, 0x0841);
   tft.setTextSize(2);
   tft.setCursor(40, 50);
   tft.print("Welcome to Storm OS");
 
-  // 3x2 App Grid
   int startX = 95, startY = 95;
   int iconW = 150, iconH = 135, gapX = 80, gapY = 35;
 
@@ -354,13 +342,11 @@ void drawHomeScreen() {
     tft.fillRoundRect(ix, iy, iconW, iconH, 24, 0x18E3);
     tft.fillRoundRect(ix + 35, iy + 18, 80, 70, 18, apps[i].color);
 
-    // Simple icon emblem
     tft.setTextColor(TFT_BLACK, apps[i].color);
     tft.setTextSize(3);
     tft.setCursor(ix + 65, iy + 40);
     tft.print(apps[i].name[0]);
 
-    // Label
     tft.setTextColor(TFT_WHITE, 0x18E3);
     tft.setTextSize(2);
     int labelX = ix + (iconW - strlen(apps[i].name) * 12) / 2;
@@ -368,7 +354,6 @@ void drawHomeScreen() {
     tft.print(apps[i].name);
   }
 
-  // Lock button in bottom bar
   tft.fillRect(0, 436, 800, 44, 0x10A2);
   tft.fillRoundRect(330, 442, 140, 32, 12, 0x8800);
   tft.setTextColor(TFT_WHITE, 0x8800);
@@ -387,7 +372,7 @@ void initFlappy() {
   pipeGapY = random(110, 310);
   flappyScore = 0;
   flappyGameOver = false;
-  tft.fillScreen(0x3DDF); // Sky blue
+  tft.fillScreen(0x3DDF);
   drawStatusBar();
   drawNavBar(true);
 }
@@ -398,11 +383,9 @@ void updateFlappy() {
 
   if (flappyGameOver) return;
 
-  // Erase old bird & pipes
   tft.fillRect(140, (int)birdY - 16, 36, 32, 0x3DDF);
   tft.fillRect(pipeX, 32, 65, 404, 0x3DDF);
 
-  // Physics
   birdVel += 0.65;
   birdY += birdVel;
   pipeX -= 7;
@@ -414,24 +397,20 @@ void updateFlappy() {
     if (flappyScore > flappyBest) flappyBest = flappyScore;
   }
 
-  // Draw Pipe
   int gapH = 135;
   tft.fillRect(pipeX, 32, 60, pipeGapY - 32, 0x05E0);
   tft.fillRect(pipeX, pipeGapY + gapH, 60, 436 - (pipeGapY + gapH), 0x05E0);
 
-  // Draw Bird
   tft.fillRoundRect(142, (int)birdY - 14, 30, 26, 8, 0xFFE0);
   tft.fillCircle(164, (int)birdY - 6, 4, TFT_BLACK);
   tft.fillTriangle(172, (int)birdY - 2, 172, (int)birdY + 6, 180, (int)birdY + 2, 0xFD20);
 
-  // Score HUD
   tft.fillRect(15, 40, 220, 28, 0x3DDF);
   tft.setTextColor(TFT_BLACK, 0x3DDF);
   tft.setTextSize(2);
   tft.setCursor(20, 45);
   tft.printf("Score: %d  Best: %d", flappyScore, flappyBest);
 
-  // Collisions
   bool hitPipe = (172 > pipeX && 142 < pipeX + 60) &&
                  (birdY - 14 < pipeGapY || birdY + 12 > pipeGapY + gapH);
   if (birdY < 45 || birdY > 422 || hitPipe) {
@@ -455,7 +434,6 @@ void drawCalc() {
   drawStatusBar();
   drawNavBar(true);
 
-  // Display
   tft.fillRoundRect(180, 48, 440, 68, 12, 0x18E3);
   tft.setTextColor(TFT_WHITE, 0x18E3);
   tft.setTextSize(4);
@@ -491,14 +469,12 @@ void drawNotes() {
   drawStatusBar();
   drawNavBar(true);
 
-  // Note Box
   tft.fillRoundRect(30, 44, 740, 155, 12, 0x18E3);
   tft.setTextColor(TFT_WHITE, 0x18E3);
   tft.setTextSize(2);
   tft.setCursor(45, 58);
   tft.print(noteText + "_");
 
-  // Simple On-Screen Keyboard
   const char* row1 = "QWERTYUIOP";
   const char* row2 = "ASDFGHJKL";
   const char* row3 = "ZXCVBNM";
@@ -524,7 +500,6 @@ void drawNotes() {
     tft.setCursor(bx + 25, by + 16);
     tft.print(row3[i]);
   }
-  // Space, Backspace, Save
   tft.fillRoundRect(220, 384, 260, 44, 8, 0x2965);
   tft.setCursor(315, 398);
   tft.print("SPACE");
@@ -572,7 +547,6 @@ void drawSettings() {
   tft.setCursor(40, 50);
   tft.print("Storm OS Settings");
 
-  // Brightness Controls
   tft.fillRoundRect(40, 100, 720, 75, 14, 0x18E3);
   tft.setTextSize(2);
   tft.setCursor(60, 128);
@@ -586,7 +560,6 @@ void drawSettings() {
   tft.setCursor(662, 128);
   tft.print("+");
 
-  // Accent Color Picker
   tft.fillRoundRect(40, 195, 720, 85, 14, 0x18E3);
   tft.setTextColor(TFT_WHITE, 0x18E3);
   tft.setCursor(60, 228);
@@ -600,7 +573,6 @@ void drawSettings() {
     }
   }
 
-  // Clock Adjust (+1 Hr / +1 Min)
   tft.fillRoundRect(40, 300, 720, 75, 14, 0x18E3);
   tft.setTextColor(TFT_WHITE, 0x18E3);
   tft.setCursor(60, 328);
@@ -668,17 +640,14 @@ void handleTouch() {
   uint16_t x, y;
   if (!tft.getTouch(&x, &y)) return;
 
-  // Continuous drawing in Paint
   if (currentScreen == APP_PAINT && y > 80 && y < 432) {
     tft.fillCircle(x, y, 6, brushColor);
     return;
   }
 
-  // Debounce UI taps
   if (millis() - lastTouchTime < 180) return;
   lastTouchTime = millis();
 
-  // Global Home button on apps
   if (currentScreen >= APP_FLAPPY && inRect(x, y, 330, 442, 140, 32)) {
     switchScreen(SCREEN_HOME);
     return;
@@ -696,10 +665,10 @@ void handleTouch() {
       int bx = startX + (i % 3) * (btnW + gap);
       int by = startY + (i / 3) * (btnH + gap);
       if (inRect(x, y, bx, by, btnW, btnH)) {
-        if (i == 9) { // CLR
+        if (i == 9) {
           pinInput = "";
           pinError = false;
-        } else if (i == 11) { // OK
+        } else if (i == 11) {
           if (pinInput == CORRECT_PIN) {
             switchScreen(SCREEN_HOME);
             return;
@@ -840,6 +809,11 @@ void setup() {
   Serial.begin(115200);
   prefs.begin("stormos", false);
   noteText = prefs.getString("note", "WELCOME TO STORM OS!");
+
+  pinMode(2, OUTPUT);
+  digitalWrite(2, HIGH);
+  pinMode(38, OUTPUT);
+  digitalWrite(38, HIGH);
 
   tft.init();
   tft.setRotation(0);
