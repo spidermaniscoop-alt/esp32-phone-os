@@ -81,7 +81,7 @@ public:
       cfg.pin_int = GPIO_NUM_18;
       cfg.bus_shared = false;
       cfg.offset_rotation = 0;
-      cfg.i2c_port = I2C_NUM_0;
+      cfg.i2c_port = 0;
       cfg.pin_sda = GPIO_NUM_19;
       cfg.pin_scl = GPIO_NUM_20;
       cfg.pin_rst = GPIO_NUM_38;
