@@ -15,7 +15,7 @@ class LGFX : public lgfx::LGFX_Device {
   lgfx::Touch_GT911 _touch_instance;
 
 public:
-   LGFX(void) {
+  LGFX(void) {
     {
       auto cfg = _panel_instance.config();
       cfg.memory_width = 800;
@@ -30,7 +30,7 @@ public:
       auto cfg = _panel_instance.config_detail();
       cfg.use_psram = 1;
       _panel_instance.config_detail(cfg);
-    }  
+    }
     {
       auto cfg = _bus_instance.config();
       cfg.panel = &_panel_instance;
@@ -55,18 +55,19 @@ public:
       cfg.pin_vsync   = GPIO_NUM_41;
       cfg.pin_hsync   = GPIO_NUM_39;
       cfg.pin_pclk    = GPIO_NUM_42;
-   cfg.freq_write  = 15000000;
+      cfg.freq_write  = 12000000;
 
-   cfg.hsync_polarity    = 0;
-   cfg.hsync_front_porch = 8;
-   cfg.hsync_pulse_width = 4;
-   cfg.hsync_back_porch  = 8;
-   cfg.vsync_polarity    = 0;
-   cfg.vsync_front_porch = 8;
-   cfg.vsync_pulse_width = 4;
-   cfg.vsync_back_porch  = 8;
-   cfg.pclk_idle_high    = 1;
-}
+      cfg.hsync_polarity    = 0;
+      cfg.hsync_front_porch = 8;
+      cfg.hsync_pulse_width = 4;
+      cfg.hsync_back_porch  = 8;
+      cfg.vsync_polarity    = 0;
+      cfg.vsync_front_porch = 8;
+      cfg.vsync_pulse_width = 4;
+      cfg.vsync_back_porch  = 8;
+      cfg.pclk_idle_high    = 1;
+      _bus_instance.config(cfg);
+    }
     _panel_instance.setBus(&_bus_instance);
 
     {
@@ -118,7 +119,7 @@ enum ScreenState {
 
 ScreenState currentScreen = SCREEN_BOOT;
 uint16_t accentColor = 0x05FF; // Electric Cyan
-int brightness = 240;
+int brightness = 120;
 String pinInput = "";
 const String CORRECT_PIN = "4095";
 bool pinError = false;
@@ -812,13 +813,9 @@ void setup() {
   prefs.begin("stormos", false);
   noteText = prefs.getString("note", "WELCOME TO STORM OS!");
 
-  pinMode(2, OUTPUT);
-  digitalWrite(2, HIGH);
-  pinMode(38, OUTPUT);
-  digitalWrite(38, HIGH);
-
   tft.init();
   tft.setRotation(0);
+  brightness = 120;
   tft.setBrightness(brightness);
 
   bootMillis = millis();
