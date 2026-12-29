@@ -15,15 +15,9 @@ class LGFX : public lgfx::LGFX_Device {
   lgfx::Touch_GT911 _touch_instance;
 
 public:
-  LGFX(void) {
+   LGFX(void) {
     {
       auto cfg = _panel_instance.config();
- {
-   auto cfg = _panel_instance.config_detail();
-   cfg.use_psram = 1;
-   _panel_instance.config_detail(cfg);
- }
-
       cfg.memory_width = 800;
       cfg.memory_height = 480;
       cfg.panel_width = 800;
@@ -33,6 +27,11 @@ public:
       _panel_instance.config(cfg);
     }
     {
+      auto cfg = _panel_instance.config_detail();
+      cfg.use_psram = 1;
+      _panel_instance.config_detail(cfg);
+    }
+
       auto cfg = _bus_instance.config();
       cfg.panel = &_panel_instance;
       cfg.pin_d0  = GPIO_NUM_8;  // B0
