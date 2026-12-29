@@ -56,21 +56,18 @@ public:
       cfg.pin_vsync   = GPIO_NUM_41;
       cfg.pin_hsync   = GPIO_NUM_39;
       cfg.pin_pclk    = GPIO_NUM_42;
-      cfg.freq_write  = 16000000;
+   cfg.freq_write  = 15000000;
 
-      cfg.hsync_polarity    = 0;
-      cfg.hsync_front_porch = 8;
-      cfg.hsync_pulse_width = 4;
-      cfg.hsync_back_porch  = 43;
-      cfg.vsync_polarity    = 0;
-      cfg.vsync_front_porch = 8;
-      cfg.vsync_pulse_width = 4;
-      cfg.vsync_back_porch  = 12;
-      cfg.pclk_active_neg   = 1;
-      cfg.de_idle_high      = 0;
-      cfg.pclk_idle_high    = 0;
-      _bus_instance.config(cfg);
-    }
+   cfg.hsync_polarity    = 0;
+   cfg.hsync_front_porch = 8;
+   cfg.hsync_pulse_width = 4;
+   cfg.hsync_back_porch  = 8;
+   cfg.vsync_polarity    = 0;
+   cfg.vsync_front_porch = 8;
+   cfg.vsync_pulse_width = 4;
+   cfg.vsync_back_porch  = 8;
+   cfg.pclk_idle_high    = 1;
+}
     _panel_instance.setBus(&_bus_instance);
 
     {
